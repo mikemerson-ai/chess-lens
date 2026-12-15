@@ -847,7 +847,7 @@ export function App() {
               <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-[#81b64c] text-white">
                 <Star size={14} fill="currentColor" />
               </span>
-              <span>ChessReview Studio</span>
+              <span>ChessLens</span>
             </div>
             <nav className="flex items-center gap-1">
               <div className="hidden min-[900px]:flex items-center gap-1">

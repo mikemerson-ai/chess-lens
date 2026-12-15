@@ -1,6 +1,6 @@
 {
-  "name": "ChessReview Studio",
-  "short_name": "ChessReview",
+  "name": "ChessLens",
+  "short_name": "ChessLens",
   "description": "Personal Stockfish 19 Lite chess game analyzer with move-by-move commentary, turning-point diagrams, and improvement tracking.",
   "start_url": "/",
   "display": "standalone",

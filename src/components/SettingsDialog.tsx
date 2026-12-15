@@ -116,7 +116,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `chess-review-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `chess-lens-backup-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
       setBackupStatus('Backup exported successfully.');
