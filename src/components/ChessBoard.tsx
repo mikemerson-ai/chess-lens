@@ -230,7 +230,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   return (
     <div
       ref={boardRef}
-      className={`relative select-none aspect-square w-full overflow-hidden rounded-[4px] shadow-md ${
+      className={`@container relative select-none aspect-square w-full overflow-hidden rounded-[4px] shadow-md ${
         interactive ? 'touch-none' : ''
       } ${className}`}
       onContextMenu={(e) => e.preventDefault()}
@@ -275,7 +275,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 {showRankLabel && (
                   <span
                     style={{ color: coordColor }}
-                    className="pointer-events-none absolute top-[2px] left-[3px] text-[9px] sm:text-[11px] font-bold leading-none"
+                    className="pointer-events-none absolute top-[2px] left-[3px] text-[clamp(9px,2.1cqi,14px)] font-bold leading-none"
                   >
                     {rank}
                   </span>
@@ -283,7 +283,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 {showFileLabel && (
                   <span
                     style={{ color: coordColor }}
-                    className="pointer-events-none absolute bottom-[2px] right-[3px] text-[9px] sm:text-[11px] font-bold leading-none"
+                    className="pointer-events-none absolute bottom-[2px] right-[3px] text-[clamp(9px,2.1cqi,14px)] font-bold leading-none"
                   >
                     {file}
                   </span>
@@ -332,7 +332,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     className={`pointer-events-none absolute -top-[10%] -right-[10%] z-30 flex items-center justify-center rounded-full font-extrabold shadow-md ring-2 ring-[#262421] ${
                       compact
                         ? 'w-[18px] h-[18px] text-[9px]'
-                        : 'w-[22px] h-[22px] sm:w-[26px] sm:h-[26px] text-[10px] sm:text-[12px]'
+                        : 'w-[clamp(20px,5cqi,34px)] h-[clamp(20px,5cqi,34px)] text-[clamp(10px,2.4cqi,16px)]'
                     }`}
                   >
                     {badgeMeta.symbol === 'B' ? '📖' : badgeMeta.symbol}

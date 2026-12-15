@@ -57,6 +57,62 @@ body,
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Proportional board stage sizing across phone, tablet, and desktop */
+.board-stage {
+  --eval-reserve: 28px;
+  --stage-pad-x: 16px;
+  --board-chrome-y: 108px;
+}
+
+.board-stage[data-explore="true"] {
+  --board-chrome-y: 146px;
+}
+
+.board-stage-inner {
+  /* Phone default (< 640px): scales cleanly to Android & iOS phone widths while keeping lower panel usable */
+  --board-size: min(
+    calc(100dvw - var(--stage-pad-x) - var(--eval-reserve)),
+    44dvh,
+    440px
+  );
+}
+
+/* Tablet / iPad portrait (640px - 899px) */
+@media (min-width: 640px) and (max-width: 899px) {
+  .board-stage {
+    --eval-reserve: 36px;
+    --stage-pad-x: 32px;
+  }
+
+  .board-stage-inner {
+    --board-size: min(
+      calc(100dvw - var(--stage-pad-x) - var(--eval-reserve)),
+      50dvh,
+      640px
+    );
+  }
+}
+
+/* Desktop & Tablet landscape (>= 900px): scale proportionally to available stage area */
+@media (min-width: 900px) {
+  .board-stage {
+    container-type: size;
+    --eval-reserve: 42px;
+    --stage-pad-x: 36px;
+  }
+
+  .board-stage-inner {
+    --board-size: min(
+      calc(100cqh - var(--board-chrome-y)),
+      calc(100cqw - var(--stage-pad-x) - var(--eval-reserve))
+    );
+  }
+}
+
+.board-stage[data-eval="false"] {
+  --eval-reserve: 0px;
+}
+
 .font-mono-chess {
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 }

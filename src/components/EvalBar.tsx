@@ -18,7 +18,7 @@ export const EvalBar: React.FC<EvalBarProps> = ({ cp = 0, mate, orientation }) =
 
   return (
     <div
-      className="relative flex flex-col w-4 sm:w-6 min-[900px]:w-7 h-full rounded-[4px] overflow-hidden bg-[#403d39] border border-black/30 select-none shrink-0"
+      className="relative flex flex-col w-5 sm:w-6 min-[900px]:w-7 h-full rounded-[4px] overflow-hidden bg-[#403d39] border border-black/30 select-none shrink-0"
       title={`Evaluation: ${label}`}
     >
       {isWhiteBottom ? (

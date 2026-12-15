@@ -912,15 +912,108 @@ export function App() {
         <div className="flex-1 min-h-0 flex flex-col min-[900px]:flex-row">
           {/* LEFT / TOP STAGE: Eval Bar + Player Bars + Main Chessboard (hidden on mobile when browsing Library) */}
           <main
-            className={`${
+            data-eval={showEvalBar ? 'true' : 'false'}
+            data-explore={explore ? 'true' : 'false'}
+            className={`board-stage ${
               topTab === 'analysis' ? 'flex' : 'hidden min-[900px]:flex'
-            } min-[900px]:flex-1 min-w-0 shrink-0 min-[900px]:min-h-0 items-center justify-center px-2 pt-1.5 pb-1 sm:px-4 sm:pt-3 sm:pb-2 min-[900px]:p-5 safe-top overflow-hidden`}
+            } min-[900px]:flex-1 min-[900px]:h-full min-w-0 shrink-0 min-[900px]:min-h-0 items-center justify-center px-2 pt-1.5 pb-1 sm:px-4 sm:pt-3 sm:pb-2 min-[900px]:p-3.5 safe-top overflow-hidden`}
           >
-            <div className="flex flex-col items-center gap-1.5 w-full max-w-[820px] min-[900px]:h-full min-[900px]:max-h-[820px] justify-center">
-              <div className="flex items-stretch gap-1.5 sm:gap-3 w-full justify-center">
-                {/* Vertical Eval Bar (aligned strictly with board + player bars) */}
+            <div className="board-stage-inner flex flex-col items-center gap-1.5 justify-center">
+              <div
+                className="grid items-center gap-x-1.5 sm:gap-x-2.5 min-[900px]:gap-x-3 gap-y-1 sm:gap-y-1.5"
+                style={{
+                  gridTemplateColumns: showEvalBar
+                    ? 'auto var(--board-size)'
+                    : 'var(--board-size)',
+                }}
+              >
+                {/* Top Player Bar */}
+                <div
+                  className={`${
+                    showEvalBar ? 'col-start-2' : ''
+                  } flex items-center justify-between gap-2 px-0.5 min-w-0`}
+                >
+                  <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                    <div
+                      className={`w-6 h-6 sm:w-7 sm:h-7 rounded-[4px] flex items-center justify-center shrink-0 ${
+                        topPlayer.isWhite
+                          ? 'bg-[#e6e5e0] text-[#262421]'
+                          : 'bg-[#3d3b38] text-[#e6e5e0]'
+                      }`}
+                    >
+                      <User size={14} />
+                    </div>
+                    <span className="text-xs sm:text-sm font-bold truncate">{topPlayer.name}</span>
+                    {topPlayer.elo && (
+                      <span className="text-[11px] sm:text-xs text-[var(--text-muted)]">
+                        ({topPlayer.elo})
+                      </span>
+                    )}
+                    {topPlayer.isUser && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#81b64c]/20 text-[#81b64c] text-[10px] font-bold">
+                        You
+                      </span>
+                    )}
+                    {activeGame?.collection === 'study-pgns' && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#5c8bb0]/20 text-[#7fb2db] text-[10px] font-bold">
+                        Study
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <div
+                      className={`px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-[4px] font-mono-chess font-bold text-xs sm:text-sm min-w-[62px] sm:min-w-[74px] text-center ${
+                        topPlayer.isWhite
+                          ? 'bg-[#f4f3ef] text-[#262421]'
+                          : 'bg-[#21201d] text-[#d6d4d0] border border-[var(--border-subtle)]'
+                      }`}
+                    >
+                      {topPlayer.clock}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen(true)}
+                      className="p-1.5 rounded hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)]"
+                      title="Settings"
+                      aria-label="Settings"
+                    >
+                      <Settings size={15} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Exploration Banner (when stepping custom lines) */}
+                {explore && (
+                  <div
+                    className={`${
+                      showEvalBar ? 'col-start-2' : ''
+                    } flex items-center justify-between gap-2 px-2.5 py-1 rounded-md bg-[#5c8bb0]/20 border border-[#5c8bb0]/40 text-[11px] min-w-0`}
+                  >
+                    <div className="flex items-center gap-1.5 truncate">
+                      <Sparkles size={12} className="text-[#7fb2db] shrink-0" />
+                      <span className="font-semibold text-[#96c4e6]">Line:</span>
+                      <span className="font-mono-chess truncate">
+                        {explore.sans.slice(0, explore.index).join(' ')}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setExplore(null)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--bg-sidebar)] hover:bg-[var(--bg-surface-hover)] text-[10px] font-bold shrink-0"
+                    >
+                      <RotateCcw size={10} />
+                      Back
+                    </button>
+                  </div>
+                )}
+
+                {/* Vertical Eval Bar (aligned pixel-for-pixel with the board row) */}
                 {showEvalBar && (
-                  <div className="py-8 sm:py-9 min-[900px]:py-11 flex">
+                  <div
+                    className="col-start-1 self-stretch flex"
+                    style={{ height: 'var(--board-size)' }}
+                  >
                     <EvalBar
                       cp={evalBarScore.cp}
                       mate={evalBarScore.mate}
@@ -929,82 +1022,11 @@ export function App() {
                   </div>
                 )}
 
-                {/* Board + Top/Bottom Player Bars Column */}
-                <div className="flex flex-col justify-center gap-1 sm:gap-1.5 min-[900px]:gap-2 w-full max-w-[min(calc(100vw-40px),calc(40dvh),430px)] sm:max-w-[min(78vw,calc(45dvh),490px)] min-[900px]:max-w-[min(calc(100dvh-118px),680px)]">
-                  {/* Top Player Bar */}
-                  <div className="flex items-center justify-between gap-2 px-0.5">
-                    <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-                      <div
-                        className={`w-6 h-6 sm:w-7 sm:h-7 rounded-[4px] flex items-center justify-center shrink-0 ${
-                          topPlayer.isWhite
-                            ? 'bg-[#e6e5e0] text-[#262421]'
-                            : 'bg-[#3d3b38] text-[#e6e5e0]'
-                        }`}
-                      >
-                        <User size={14} />
-                      </div>
-                      <span className="text-xs sm:text-sm font-bold truncate">{topPlayer.name}</span>
-                      {topPlayer.elo && (
-                        <span className="text-[11px] sm:text-xs text-[var(--text-muted)]">
-                          ({topPlayer.elo})
-                        </span>
-                      )}
-                      {topPlayer.isUser && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#81b64c]/20 text-[#81b64c] text-[10px] font-bold">
-                          You
-                        </span>
-                      )}
-                      {activeGame?.collection === 'study-pgns' && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#5c8bb0]/20 text-[#7fb2db] text-[10px] font-bold">
-                          Study
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <div
-                        className={`px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-[4px] font-mono-chess font-bold text-xs sm:text-sm min-w-[62px] sm:min-w-[74px] text-center ${
-                          topPlayer.isWhite
-                            ? 'bg-[#f4f3ef] text-[#262421]'
-                            : 'bg-[#21201d] text-[#d6d4d0] border border-[var(--border-subtle)]'
-                        }`}
-                      >
-                        {topPlayer.clock}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setSettingsOpen(true)}
-                        className="p-1.5 rounded hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)]"
-                        title="Settings"
-                        aria-label="Settings"
-                      >
-                        <Settings size={15} />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Exploration Banner (when stepping custom lines) */}
-                  {explore && (
-                    <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-md bg-[#5c8bb0]/20 border border-[#5c8bb0]/40 text-[11px]">
-                      <div className="flex items-center gap-1.5 truncate">
-                        <Sparkles size={12} className="text-[#7fb2db] shrink-0" />
-                        <span className="font-semibold text-[#96c4e6]">Line:</span>
-                        <span className="font-mono-chess truncate">
-                          {explore.sans.slice(0, explore.index).join(' ')}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setExplore(null)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--bg-sidebar)] hover:bg-[var(--bg-surface-hover)] text-[10px] font-bold shrink-0"
-                      >
-                        <RotateCcw size={10} />
-                        Back
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Main Chessboard */}
+                {/* Main Chessboard */}
+                <div
+                  className={showEvalBar ? 'col-start-2' : ''}
+                  style={{ width: 'var(--board-size)' }}
+                >
                   <ChessBoard
                     fen={displayedFen}
                     orientation={boardOrientation}
@@ -1016,55 +1038,59 @@ export function App() {
                     interactive={Boolean(activeGame)}
                     onMove={handleBoardMove}
                   />
+                </div>
 
-                  {/* Bottom Player Bar */}
-                  <div className="flex items-center justify-between gap-2 px-0.5">
-                    <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-                      <div
-                        className={`w-6 h-6 sm:w-7 sm:h-7 rounded-[4px] flex items-center justify-center shrink-0 ${
-                          bottomPlayer.isWhite
-                            ? 'bg-[#e6e5e0] text-[#262421]'
-                            : 'bg-[#3d3b38] text-[#e6e5e0]'
-                        }`}
-                      >
-                        <User size={14} />
-                      </div>
-                      <span className="text-xs sm:text-sm font-bold truncate">
-                        {bottomPlayer.name}
-                      </span>
-                      {bottomPlayer.elo && (
-                        <span className="text-[11px] sm:text-xs text-[var(--text-muted)]">
-                          ({bottomPlayer.elo})
-                        </span>
-                      )}
-                      {bottomPlayer.isUser && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#81b64c]/20 text-[#81b64c] text-[10px] font-bold">
-                          You
-                        </span>
-                      )}
-                    </div>
-
+                {/* Bottom Player Bar */}
+                <div
+                  className={`${
+                    showEvalBar ? 'col-start-2' : ''
+                  } flex items-center justify-between gap-2 px-0.5 min-w-0`}
+                >
+                  <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                     <div
-                      className={`px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-[4px] font-mono-chess font-bold text-xs sm:text-sm min-w-[62px] sm:min-w-[74px] text-center ${
+                      className={`w-6 h-6 sm:w-7 sm:h-7 rounded-[4px] flex items-center justify-center shrink-0 ${
                         bottomPlayer.isWhite
-                          ? 'bg-[#f4f3ef] text-[#262421]'
-                          : 'bg-[#21201d] text-[#d6d4d0] border border-[var(--border-subtle)]'
+                          ? 'bg-[#e6e5e0] text-[#262421]'
+                          : 'bg-[#3d3b38] text-[#e6e5e0]'
                       }`}
                     >
-                      {bottomPlayer.clock}
+                      <User size={14} />
                     </div>
+                    <span className="text-xs sm:text-sm font-bold truncate">
+                      {bottomPlayer.name}
+                    </span>
+                    {bottomPlayer.elo && (
+                      <span className="text-[11px] sm:text-xs text-[var(--text-muted)]">
+                        ({bottomPlayer.elo})
+                      </span>
+                    )}
+                    {bottomPlayer.isUser && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#81b64c]/20 text-[#81b64c] text-[10px] font-bold">
+                        You
+                      </span>
+                    )}
+                  </div>
+
+                  <div
+                    className={`px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-[4px] font-mono-chess font-bold text-xs sm:text-sm min-w-[62px] sm:min-w-[74px] text-center ${
+                      bottomPlayer.isWhite
+                        ? 'bg-[#f4f3ef] text-[#262421]'
+                        : 'bg-[#21201d] text-[#d6d4d0] border border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    {bottomPlayer.clock}
                   </div>
                 </div>
               </div>
 
               {/* Mobile & iPad Portrait Inline Playback Bar right under the board */}
               {activeGame && (
-                <div className="min-[900px]:hidden grid grid-cols-6 gap-1 w-full max-w-[min(calc(100vw-16px),460px)] sm:max-w-[520px] pt-0.5">
+                <div className="min-[900px]:hidden grid grid-cols-6 gap-1 w-full pt-0.5">
                   <button
                     type="button"
                     onClick={() => goToPly(0, true)}
                     disabled={currentPly === 0 && !explore}
-                    className="h-9 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
+                    className="h-10 sm:h-11 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
                     aria-label="Start position"
                   >
                     <ChevronsLeft size={17} />
@@ -1080,7 +1106,7 @@ export function App() {
                       }
                     }}
                     disabled={currentPly === 0 && !explore}
-                    className="h-9 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
+                    className="h-10 sm:h-11 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
                     aria-label="Previous move"
                   >
                     <ChevronLeft size={18} />
@@ -1095,7 +1121,7 @@ export function App() {
                         setIsPlaying((p) => !p);
                       }
                     }}
-                    className="h-9 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] flex items-center justify-center"
+                    className="h-10 sm:h-11 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] flex items-center justify-center"
                     aria-label={isPlaying ? 'Pause' : 'Play'}
                   >
                     {isPlaying ? <Pause size={16} /> : <Play size={16} />}
@@ -1110,7 +1136,7 @@ export function App() {
                       }
                     }}
                     disabled={!explore && currentPly >= activeGame.plies.length}
-                    className="h-9 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
+                    className="h-10 sm:h-11 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
                     aria-label="Next move"
                   >
                     <ChevronRight size={18} />
@@ -1119,7 +1145,7 @@ export function App() {
                     type="button"
                     onClick={() => goToPly(activeGame.plies.length, true)}
                     disabled={!explore && currentPly >= activeGame.plies.length}
-                    className="h-9 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
+                    className="h-10 sm:h-11 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
                     aria-label="End position"
                   >
                     <ChevronsRight size={17} />
@@ -1129,7 +1155,7 @@ export function App() {
                     onClick={() =>
                       setBoardOrientation((o) => (o === 'white' ? 'black' : 'white'))
                     }
-                    className="h-9 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] flex items-center justify-center text-[var(--text-secondary)]"
+                    className="h-10 sm:h-11 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] flex items-center justify-center text-[var(--text-secondary)]"
                     aria-label="Flip board"
                   >
                     <ArrowUpDown size={15} />
@@ -1311,6 +1337,8 @@ export function App() {
                 {/* SUB-TAB 1: MOVES (Screenshot 1 + Live Engine + Commentary) */}
                 {subTab === 'moves' && (
                   <div className="flex-1 min-h-0 flex flex-col">
+                    {/* Unified scroll on phone/tablet portrait so move list is never squished; fixed header + scrolling move list on desktop */}
+                    <div className="flex-1 min-h-0 flex flex-col overflow-y-auto min-[900px]:overflow-hidden">
                     {/* Stockfish Live Analysis Toggle Row */}
                     <div className="flex items-center justify-between px-3.5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 shrink-0">
                       <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold">
@@ -1463,7 +1491,7 @@ export function App() {
                     </div>
 
                     {/* Two-Column Figurine Move List + Move Time Bars (Screenshot 1) */}
-                    <div className="flex-1 min-h-0 overflow-y-auto px-2 py-1">
+                    <div className="min-[900px]:flex-1 min-[900px]:min-h-0 min-[900px]:overflow-y-auto px-2 py-1">
                       {moveRows.map((row) => {
                         const wActive = !explore && row.white?.ply === currentPly;
                         const bActive = !explore && row.black?.ply === currentPly;
@@ -1592,9 +1620,10 @@ export function App() {
                         );
                       })}
                     </div>
+                    </div>
 
                     {/* Quick Highlight Summary Strip + Big Green "Game Review" Button (Screenshot 1!) */}
-                    <div className="px-3.5 pt-2.5 pb-2 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] flex flex-col gap-2 shrink-0">
+                    <div className="px-3 py-1.5 min-[900px]:px-3.5 min-[900px]:pt-2.5 min-[900px]:pb-2 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] flex flex-col gap-1.5 min-[900px]:gap-2 shrink-0">
                       {reviewing ? (
                         <div className="flex flex-col gap-1.5 py-1">
                           <div className="flex items-center justify-between text-xs font-semibold">
