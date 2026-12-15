@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#262421"/>
+  <rect x="48" y="48" width="208" height="208" rx="18" fill="#ebecd0" opacity="0.14"/>
+  <rect x="256" y="256" width="208" height="208" rx="18" fill="#ebecd0" opacity="0.14"/>
+  <rect x="256" y="48" width="208" height="208" rx="18" fill="#779556" opacity="0.35"/>
+  <rect x="48" y="256" width="208" height="208" rx="18" fill="#779556" opacity="0.35"/>
+  <g transform="translate(86, 76) scale(7.6)">
+    <path d="M22 10c10.5 1 16.5 8 16 29H15c0-9 10-6.5 8-21" fill="#ffffff" stroke="#181715" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M24 18c.38 2.91-5.55 7.37-8 9-3 2-2.82 4.34-5 4-1.042-.94 1.41-3.04 0-3-1 0 .19 1.23-1 2-1 0-4.003 1-4-4 0-2 6-12 6-12s1.89-1.9 2-3.5c-.73-.994-.5-2-.5-3 1-1 3 2.5 3 2.5h2s.78-1.992 2.5-3c1 0 1 3 1 3" fill="#ffffff" stroke="#181715" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <circle cx="390" cy="126" r="64" fill="#81b64c" stroke="#262421" stroke-width="14"/>
+  <polygon points="390,88 401,114 429,117 407,135 414,162 390,147 366,162 373,135 351,117 379,114" fill="#ffffff"/>
+</svg>

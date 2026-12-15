@@ -1,0 +1,121 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Chess.com-inspired surface tokens using light-dark() */
+  --bg-app: light-dark(#f1f0ec, #302e2b);
+  --bg-sidebar: light-dark(#ffffff, #262421);
+  --bg-surface: light-dark(#f5f4f0, #21201d);
+  --bg-surface-hover: light-dark(#eae8e1, #383531);
+  --bg-elevated: light-dark(#ffffff, #383633);
+  --border-subtle: light-dark(#dfddd6, #3d3a36);
+  --border-strong: light-dark(#cbc8be, #4d4a45);
+  --text-primary: light-dark(#1f1e1c, #f0efed);
+  --text-secondary: light-dark(#5c5953, #bab8b5);
+  --text-muted: light-dark(#7c7870, #8b8986);
+
+  --accent-green: #81b64c;
+  --accent-green-hover: #95cc5c;
+  --accent-green-shadow: #45753c;
+
+  --board-light: #ebecd0;
+  --board-dark: #779556;
+  --board-highlight-light: #f5f682;
+  --board-highlight-dark: #b9ca43;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.font-mono-chess {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Native dialog scroll containment & backdrop */
+dialog:modal {
+  overscroll-behavior: contain;
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 0;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  max-width: min(94vw, 640px);
+  max-height: 90dvh;
+  overflow: hidden;
+  width: 100%;
+  margin: auto;
+}
+
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(3px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Tactile Chess.com-style primary green button */
+.btn-review-green {
+  background: linear-gradient(180deg, #8cc353 0%, #7cb342 100%);
+  box-shadow: 0 4px 0 #4f7927, 0 6px 16px rgba(0, 0, 0, 0.28);
+  color: #ffffff;
+  font-weight: 800;
+  transition: transform 0.1s ease, filter 0.15s ease, box-shadow 0.1s ease;
+}
+.btn-review-green:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.btn-review-green:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 2px 0 #4f7927, 0 3px 8px rgba(0, 0, 0, 0.25);
+}
+.btn-review-green:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

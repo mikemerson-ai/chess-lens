@@ -1,0 +1,2100 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  ArrowUpDown,
+  BarChart3,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  Copy,
+  Download,
+  Loader2,
+  Pause,
+  Play,
+  PlusSquare,
+  RotateCcw,
+  Settings,
+  Sparkles,
+  Star,
+  Target,
+  TrendingUp,
+  Trophy,
+  User,
+} from 'lucide-react';
+import type {
+  AnalyzedMove,
+  ChessGameRecord,
+  GameCollection,
+  MoveClassification,
+  SideColor,
+  UserProfile,
+} from './types/chess';
+import {
+  applyUciMove,
+  detectUserSideFromHeaders,
+  formatClock,
+  formatSpentTime,
+  parsePgnDocuments,
+  parseTimeControl,
+} from './engine/pgnParser';
+import { analyzeFullGame, formatEvalLabel } from './engine/analyzer';
+import { runLiveAnalysis, stopLiveAnalysis, type EvalTaskResult } from './engine/stockfishPool';
+import { lookupOfflineBook } from './engine/openingBook';
+import {
+  DEFAULT_PROFILE,
+  deleteGame,
+  loadAllGames,
+  loadProfile,
+  saveGame,
+  saveGamesBatch,
+  saveProfile,
+} from './storage/db';
+import { SAMPLE_MY_GAME_PGN, SAMPLE_STUDY_PGN } from './data/sampleGames';
+import { playChessSound } from './utils/sounds';
+import { CLASSIFICATION_MAP } from './utils/classificationMeta';
+import { ChessBoard, type BoardArrow } from './components/ChessBoard';
+import { EvalBar } from './components/EvalBar';
+import { ClassificationBadge } from './components/ClassificationBadge';
+import { FigurineSan } from './components/ChessPieces';
+import { GameScorecard } from './components/GameScorecard';
+import { TurningPointCard } from './components/TurningPointCard';
+import { RetryMistakesPanel, type DrillFeedback } from './components/RetryMistakesPanel';
+import { OpeningsPanel } from './components/OpeningsPanel';
+import { UploadPgnDialog } from './components/UploadPgnDialog';
+import { SettingsDialog } from './components/SettingsDialog';
+import { LibraryView } from './components/LibraryView';
+import { ImprovementView } from './components/ImprovementView';
+
+type TopNavTab = 'analysis' | 'my-games' | 'study-pgns' | 'improvement';
+type WorkspaceSubTab = 'moves' | 'turning-points' | 'retry' | 'openings' | 'info';
+type TurningPointFilter = 'all' | 'positive' | 'negative' | 'variation';
+
+interface ExploreState {
+  basePly: number;
+  fens: string[];
+  sans: string[];
+  ucis: string[];
+  index: number; // 0 = base position, 1..N = explored moves
+}
+
+export function App() {
+  const [games, setGames] = useState<ChessGameRecord[]>([]);
+  const [profile, setProfile] = useState<UserProfile>(DEFAULT_PROFILE);
+  const [activeGameId, setActiveGameId] = useState<string | null>(null);
+  const [topTab, setTopTab] = useState<TopNavTab>('analysis');
+  const [sidebarMode, setSidebarMode] = useState<'workspace' | 'scorecard'>('workspace');
+  const [subTab, setSubTab] = useState<WorkspaceSubTab>('moves');
+
+  const [currentPly, setCurrentPly] = useState(0);
+  const [boardOrientation, setBoardOrientation] = useState<SideColor>('white');
+  const [isPlaying, setIsPlaying] = useState(false);
+
+  // Free variation exploration on main board
+  const [explore, setExplore] = useState<ExploreState | null>(null);
+
+  // Live Stockfish Analysis toggle
+  const [liveAnalysisOn, setLiveAnalysisOn] = useState(false);
+  const [liveEval, setLiveEval] = useState<EvalTaskResult | null>(null);
+  const [liveAnalyzing, setLiveAnalyzing] = useState(false);
+
+  // Full Game Review progress
+  const [reviewing, setReviewing] = useState(false);
+  const [reviewProgress, setReviewProgress] = useState({ stage: '', percent: 0 });
+  const reviewAbortRef = useRef<AbortController | null>(null);
+
+  // Turning Points filter
+  const [tpFilter, setTpFilter] = useState<TurningPointFilter>('all');
+  const [tpSideOnly, setTpSideOnly] = useState(false);
+
+  // Retry Mistakes drill state
+  const [drillIdx, setDrillIdx] = useState(0);
+  const [drillSolved, setDrillSolved] = useState<Set<number>>(new Set());
+  const [drillFeedback, setDrillFeedback] = useState<DrillFeedback>({ status: 'idle', message: '' });
+  const [drillHint, setDrillHint] = useState(false);
+  const [drillPreviewFen, setDrillPreviewFen] = useState<string | null>(null);
+  const [drillLastMove, setDrillLastMove] = useState<{ from: string; to: string } | null>(null);
+
+  // Dialogs
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadDefaultCollection, setUploadDefaultCollection] = useState<GameCollection>('my-games');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [copiedNotice, setCopiedNotice] = useState(false);
+
+  const activeMoveRowRef = useRef<HTMLDivElement | null>(null);
+
+  // Hydrate IndexedDB (and seed starter samples only if completely empty)
+  const reloadFromDb = useCallback(async () => {
+    const [loadedProfile, loadedGames] = await Promise.all([loadProfile(), loadAllGames()]);
+    setProfile(loadedProfile);
+
+    if (loadedGames.length === 0) {
+      const sampleMine = parsePgnDocuments(SAMPLE_MY_GAME_PGN, 'my-games', ['mikemerson']);
+      if (sampleMine[0]) sampleMine[0].userSide = 'black';
+      const sampleStudy = parsePgnDocuments(SAMPLE_STUDY_PGN, 'study-pgns', []);
+      const seeded = [...sampleMine, ...sampleStudy];
+      await saveGamesBatch(seeded);
+      setGames(seeded);
+      if (seeded[0]) {
+        setActiveGameId(seeded[0].id);
+        setBoardOrientation(seeded[0].userSide === 'black' ? 'black' : 'white');
+      }
+      return;
+    }
+
+    setGames(loadedGames);
+    setActiveGameId((prev) => {
+      if (prev && loadedGames.some((g) => g.id === prev)) return prev;
+      const first = loadedGames[0];
+      if (first) {
+        setBoardOrientation(first.userSide === 'black' ? 'black' : 'white');
+        return first.id;
+      }
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    reloadFromDb();
+  }, [reloadFromDb]);
+
+  const activeGame = useMemo(
+    () => games.find((g) => g.id === activeGameId) || null,
+    [games, activeGameId],
+  );
+
+  // Sync drill mistakes list for active game
+  const drillMistakes = useMemo<AnalyzedMove[]>(() => {
+    if (!activeGame?.review) return [];
+    const targetSide =
+      activeGame.collection === 'my-games' &&
+      (activeGame.userSide === 'white' || activeGame.userSide === 'black')
+        ? activeGame.userSide
+        : null;
+    return activeGame.review.moves.filter(
+      (m) =>
+        (!targetSide || m.color === targetSide) &&
+        (m.classification === 'blunder' ||
+          m.classification === 'mistake' ||
+          m.classification === 'miss'),
+    );
+  }, [activeGame]);
+
+  const isDrillMode =
+    topTab === 'analysis' &&
+    sidebarMode === 'workspace' &&
+    subTab === 'retry' &&
+    drillMistakes.length > 0;
+
+  const currentDrillMove = isDrillMode
+    ? drillMistakes[Math.min(drillIdx, drillMistakes.length - 1)]
+    : null;
+
+  // Determine active FEN displayed on the main board
+  const activePlyData = useMemo(() => {
+    if (!activeGame || currentPly <= 0) return null;
+    return activeGame.plies[currentPly - 1] || null;
+  }, [activeGame, currentPly]);
+
+  const activeAnalyzedMove = useMemo(() => {
+    if (!activeGame?.review || currentPly <= 0) return null;
+    return activeGame.review.moves[currentPly - 1] || null;
+  }, [activeGame, currentPly]);
+
+  const displayedFen = useMemo(() => {
+    if (!activeGame) return 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+    if (isDrillMode && currentDrillMove) {
+      return drillPreviewFen || currentDrillMove.fenBefore;
+    }
+    if (explore) {
+      return explore.fens[explore.index];
+    }
+    if (currentPly <= 0) return activeGame.startingFen;
+    return activeGame.plies[currentPly - 1]?.fenAfter || activeGame.startingFen;
+  }, [activeGame, isDrillMode, currentDrillMove, drillPreviewFen, explore, currentPly]);
+
+  // Trigger live Stockfish analysis when toggled ON (never during Drill quiz before answer!)
+  useEffect(() => {
+    if (!liveAnalysisOn || !activeGame || isDrillMode) {
+      stopLiveAnalysis();
+      setLiveAnalyzing(false);
+      return;
+    }
+    let cancelled = false;
+    setLiveAnalyzing(true);
+    runLiveAnalysis(displayedFen, 16, 3, (res) => {
+      if (!cancelled) setLiveEval(res);
+    })
+      .then(() => {
+        if (!cancelled) setLiveAnalyzing(false);
+      })
+      .catch(() => {
+        if (!cancelled) setLiveAnalyzing(false);
+      });
+
+    return () => {
+      cancelled = true;
+      stopLiveAnalysis();
+    };
+  }, [liveAnalysisOn, displayedFen, activeGame, isDrillMode]);
+
+  // Auto-play timer
+  useEffect(() => {
+    if (!isPlaying || !activeGame) return;
+    if (currentPly >= activeGame.plies.length) {
+      setIsPlaying(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setExplore(null);
+      setCurrentPly((p) => {
+        const next = Math.min(activeGame.plies.length, p + 1);
+        const plyObj = activeGame.plies[next - 1];
+        if (profile.soundEnabled && plyObj) {
+          playChessSound(plyObj.isCheck ? 'check' : plyObj.isCapture ? 'capture' : 'move');
+        }
+        return next;
+      });
+    }, 850);
+    return () => clearTimeout(timer);
+  }, [isPlaying, currentPly, activeGame, profile.soundEnabled]);
+
+  // Scroll active move into view inside the move list
+  useEffect(() => {
+    activeMoveRowRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [currentPly]);
+
+  // Navigation helper
+  const goToPly = useCallback(
+    (ply: number, silent = false) => {
+      if (!activeGame) return;
+      const clamped = Math.max(0, Math.min(activeGame.plies.length, ply));
+      setExplore(null);
+      setIsPlaying(false);
+      setCurrentPly(clamped);
+      if (!silent && profile.soundEnabled && clamped > 0) {
+        const mv = activeGame.plies[clamped - 1];
+        if (mv) playChessSound(mv.isCheck ? 'check' : mv.isCapture ? 'capture' : 'move');
+      }
+    },
+    [activeGame, profile.soundEnabled],
+  );
+
+  // Keyboard navigation
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (uploadOpen || settingsOpen || topTab !== 'analysis') return;
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (explore) {
+          if (explore.index > 0) {
+            setExplore({ ...explore, index: explore.index - 1 });
+          } else {
+            setExplore(null);
+          }
+        } else {
+          goToPly(currentPly - 1);
+        }
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (explore && explore.index < explore.fens.length - 1) {
+          setExplore({ ...explore, index: explore.index + 1 });
+        } else if (!explore) {
+          goToPly(currentPly + 1);
+        }
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        goToPly(0, true);
+      } else if (e.key === 'End' && activeGame) {
+        e.preventDefault();
+        goToPly(activeGame.plies.length, true);
+      } else if (e.key === 'f' || e.key === 'F') {
+        setBoardOrientation((o) => (o === 'white' ? 'black' : 'white'));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [currentPly, explore, activeGame, goToPly, uploadOpen, settingsOpen, topTab]);
+
+  // Select a game from Library or Improvement view
+  const handleSelectGame = useCallback(
+    (game: ChessGameRecord, startPly = 0) => {
+      reviewAbortRef.current?.abort();
+      setReviewing(false);
+      setActiveGameId(game.id);
+      setTopTab('analysis');
+      setSidebarMode('workspace');
+      setSubTab('moves');
+      setExplore(null);
+      setIsPlaying(false);
+      setCurrentPly(startPly);
+      setLiveEval(null);
+      setDrillIdx(0);
+      setDrillSolved(new Set());
+      setDrillFeedback({ status: 'idle', message: '' });
+      setDrillHint(false);
+      setDrillPreviewFen(null);
+      setDrillLastMove(null);
+      setBoardOrientation(game.userSide === 'black' ? 'black' : 'white');
+    },
+    [],
+  );
+
+  // Import newly uploaded PGN games
+  const handleImportGames = async (imported: ChessGameRecord[]) => {
+    await saveGamesBatch(imported);
+    setGames((prev) => [...imported, ...prev]);
+    if (imported[0]) {
+      handleSelectGame(imported[0], 0);
+    }
+  };
+
+  // Delete game
+  const handleDeleteGame = async (id: string) => {
+    await deleteGame(id);
+    setGames((prev) => {
+      const remaining = prev.filter((g) => g.id !== id);
+      if (activeGameId === id) {
+        setActiveGameId(remaining[0]?.id || null);
+        setCurrentPly(0);
+      }
+      return remaining;
+    });
+  };
+
+  // Save profile
+  const handleSaveProfile = async (next: UserProfile) => {
+    await saveProfile(next);
+    setProfile(next);
+    // Re-detect user side on my-games if usernames updated
+    if (activeGame && activeGame.collection === 'my-games') {
+      const detected = detectUserSideFromHeaders(activeGame.headers, next.usernames);
+      if (detected && detected !== activeGame.userSide) {
+        const updated = { ...activeGame, userSide: detected };
+        await saveGame(updated);
+        setGames((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+        setBoardOrientation(detected);
+      }
+    }
+  };
+
+  // Run full Stockfish 19 Lite Game Review!
+  const handleRunGameReview = async (forceRerun = false) => {
+    if (!activeGame) return;
+    if (activeGame.review && !forceRerun) {
+      setSidebarMode('scorecard');
+      return;
+    }
+
+    reviewAbortRef.current?.abort();
+    const controller = new AbortController();
+    reviewAbortRef.current = controller;
+    setReviewing(true);
+    setReviewProgress({ stage: 'Starting Stockfish 19 Lite workers...', percent: 2 });
+
+    try {
+      const result = await analyzeFullGame(activeGame, profile.defaultDepth, {
+        signal: controller.signal,
+        onProgress: (p) => setReviewProgress(p),
+      });
+      const updatedGame: ChessGameRecord = { ...activeGame, review: result };
+      await saveGame(updatedGame);
+      setGames((prev) => prev.map((g) => (g.id === updatedGame.id ? updatedGame : g)));
+      setSidebarMode('scorecard');
+      setDrillIdx(0);
+      setDrillSolved(new Set());
+      setDrillFeedback({ status: 'idle', message: '' });
+      setDrillHint(false);
+      setDrillPreviewFen(null);
+      setDrillLastMove(null);
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        console.error('Review failed:', err);
+      }
+    } finally {
+      setReviewing(false);
+    }
+  };
+
+  // Handle interactive moves played on the main board (Drill Mode OR Free Exploration)
+  const handleBoardMove = (uci: string) => {
+    if (!activeGame) return;
+
+    // 1. Retry Mistakes Quiz Mode
+    if (isDrillMode && currentDrillMove) {
+      if (drillFeedback.status === 'solved' || drillFeedback.status === 'revealed') return;
+
+      const applied = applyUciMove(currentDrillMove.fenBefore, uci);
+      if (!applied) return;
+
+      const bestLine = currentDrillMove.topLines[0];
+      const secondLine = currentDrillMove.topLines[1];
+      const isBest = uci === currentDrillMove.bestMoveUci;
+      // Also accept a near-equal second-best move (within ~45cp of best)
+      const isGoodAlt =
+        secondLine &&
+        secondLine.pvUci[0] === uci &&
+        bestLine &&
+        Math.abs((bestLine.cp ?? 0) - (secondLine.cp ?? 0)) <= 50;
+
+      if (isBest || isGoodAlt) {
+        if (profile.soundEnabled) playChessSound('success');
+        setDrillPreviewFen(applied.fen);
+        setDrillLastMove({ from: applied.from, to: applied.to });
+        setDrillHint(false);
+        setDrillSolved((prev) => new Set(prev).add(currentDrillMove.ply));
+        setDrillFeedback({
+          status: 'solved',
+          attemptedSan: applied.san,
+          message: isBest
+            ? `${applied.san} is Stockfish's #1 move! ${currentDrillMove.commentary}`
+            : `${applied.san} is a strong alternative (Stockfish also liked ${currentDrillMove.bestMoveSan}).`,
+        });
+      } else {
+        if (profile.soundEnabled) playChessSound('error');
+        setDrillFeedback({
+          status: 'try-again',
+          attemptedSan: applied.san,
+          message:
+            uci === currentDrillMove.uci
+              ? `That's the move you played in the game! Look for something stronger.`
+              : `${applied.san} doesn't solve the position's main problem. Try again or use a Hint.`,
+        });
+      }
+      return;
+    }
+
+    // 2. Normal / Review mode -> Explore custom variation on the board
+    const applied = applyUciMove(displayedFen, uci);
+    if (!applied) return;
+    if (profile.soundEnabled) {
+      playChessSound(applied.san.includes('+') ? 'check' : applied.san.includes('x') ? 'capture' : 'move');
+    }
+
+    if (!explore) {
+      setExplore({
+        basePly: currentPly,
+        fens: [displayedFen, applied.fen],
+        sans: [applied.san],
+        ucis: [uci],
+        index: 1,
+      });
+    } else {
+      const nextFens = [...explore.fens.slice(0, explore.index + 1), applied.fen];
+      const nextSans = [...explore.sans.slice(0, explore.index), applied.san];
+      const nextUcis = [...explore.ucis.slice(0, explore.index), uci];
+      setExplore({
+        ...explore,
+        fens: nextFens,
+        sans: nextSans,
+        ucis: nextUcis,
+        index: nextFens.length - 1,
+      });
+    }
+  };
+
+  // Preview a variation sequence (UCI moves) from a specific ply's starting position (fenBefore or fenAfter)
+  const previewVariationFromFen = (basePly: number, startFen: string, uciMoves: string[]) => {
+    const fens = [startFen];
+    const sans: string[] = [];
+    const ucis: string[] = [];
+    let cur = startFen;
+    for (const uci of uciMoves.slice(0, 8)) {
+      const res = applyUciMove(cur, uci);
+      if (!res) break;
+      cur = res.fen;
+      fens.push(res.fen);
+      sans.push(res.san);
+      ucis.push(uci);
+    }
+    if (sans.length === 0) return;
+    setCurrentPly(basePly);
+    setExplore({
+      basePly,
+      fens,
+      sans,
+      ucis,
+      index: 1,
+    });
+    if (profile.soundEnabled) playChessSound('move');
+  };
+
+  // Compute arrows, badge, and lastMove for Main Board
+  const { boardArrows, boardBadge, boardLastMove, boardHintSquare } = useMemo(() => {
+    const arrows: BoardArrow[] = [];
+    let badge: { square: string; classification: MoveClassification } | null = null;
+    let lastMove: { from: string; to: string } | null = null;
+    let hintSquare: string | null = null;
+
+    if (isDrillMode && currentDrillMove) {
+      if (drillLastMove) {
+        lastMove = drillLastMove;
+      } else if (currentDrillMove.ply > 1 && activeGame) {
+        const prev = activeGame.plies[currentDrillMove.ply - 2];
+        if (prev) lastMove = { from: prev.from, to: prev.to };
+      }
+      if (drillHint && currentDrillMove.bestMoveUci.length >= 2) {
+        hintSquare = currentDrillMove.bestMoveUci.slice(0, 2);
+      }
+      if (drillFeedback.status === 'solved' || drillFeedback.status === 'revealed') {
+        if (currentDrillMove.bestMoveUci.length >= 4) {
+          arrows.push({
+            from: currentDrillMove.bestMoveUci.slice(0, 2),
+            to: currentDrillMove.bestMoveUci.slice(2, 4),
+            color: '#81b64c',
+            opacity: 0.9,
+          });
+        }
+      }
+      return { boardArrows: arrows, boardBadge: badge, boardLastMove: lastMove, boardHintSquare: hintSquare };
+    }
+
+    if (explore) {
+      if (explore.index > 0) {
+        const uci = explore.ucis[explore.index - 1];
+        if (uci && uci.length >= 4) {
+          lastMove = { from: uci.slice(0, 2), to: uci.slice(2, 4) };
+        }
+      }
+      if (liveAnalysisOn && liveEval?.bestMoveUci && liveEval.bestMoveUci.length >= 4) {
+        arrows.push({
+          from: liveEval.bestMoveUci.slice(0, 2),
+          to: liveEval.bestMoveUci.slice(2, 4),
+          color: '#81b64c',
+          opacity: 0.85,
+        });
+      }
+      return { boardArrows: arrows, boardBadge: badge, boardLastMove: lastMove, boardHintSquare: hintSquare };
+    }
+
+    if (activePlyData) {
+      lastMove = { from: activePlyData.from, to: activePlyData.to };
+    }
+
+    if (activeAnalyzedMove) {
+      badge = { square: activeAnalyzedMove.to, classification: activeAnalyzedMove.classification };
+      // Show best move arrow on inaccuracies/mistakes/misses/blunders (comparing played vs best)
+      if (
+        (activeAnalyzedMove.classification === 'blunder' ||
+          activeAnalyzedMove.classification === 'mistake' ||
+          activeAnalyzedMove.classification === 'miss' ||
+          activeAnalyzedMove.classification === 'inaccuracy') &&
+        activeAnalyzedMove.bestMoveUci.length >= 4 &&
+        activeAnalyzedMove.bestMoveUci !== activeAnalyzedMove.uci
+      ) {
+        arrows.push({
+          from: activeAnalyzedMove.bestMoveUci.slice(0, 2),
+          to: activeAnalyzedMove.bestMoveUci.slice(2, 4),
+          color: '#81b64c',
+          opacity: 0.85,
+        });
+      }
+    }
+
+    if (liveAnalysisOn && liveEval?.bestMoveUci && liveEval.bestMoveUci.length >= 4) {
+      const from = liveEval.bestMoveUci.slice(0, 2);
+      const to = liveEval.bestMoveUci.slice(2, 4);
+      if (!arrows.some((a) => a.from === from && a.to === to)) {
+        arrows.push({ from, to, color: '#5c8bb0', opacity: 0.8 });
+      }
+    }
+
+    return { boardArrows: arrows, boardBadge: badge, boardLastMove: lastMove, boardHintSquare: hintSquare };
+  }, [
+    isDrillMode,
+    currentDrillMove,
+    drillLastMove,
+    drillHint,
+    drillFeedback.status,
+    activeGame,
+    explore,
+    liveAnalysisOn,
+    liveEval,
+    activePlyData,
+    activeAnalyzedMove,
+  ]);
+
+  // Compute live clocks at current ply for White & Black player bars
+  const { whiteClockText, blackClockText } = useMemo(() => {
+    if (!activeGame) return { whiteClockText: '--:--', blackClockText: '--:--' };
+    const tc = parseTimeControl(activeGame.headers.timeControl);
+    let wSec = tc.baseSec;
+    let bSec = tc.baseSec;
+    const limit = Math.min(currentPly, activeGame.plies.length);
+    for (let i = 0; i < limit; i++) {
+      const p = activeGame.plies[i];
+      if (p.clockSec !== undefined) {
+        if (p.color === 'white') wSec = p.clockSec;
+        else bSec = p.clockSec;
+      }
+    }
+    return {
+      whiteClockText: formatClock(wSec),
+      blackClockText: formatClock(bSec),
+    };
+  }, [activeGame, currentPly]);
+
+  // Eval bar score
+  const evalBarScore = useMemo(() => {
+    if (liveAnalysisOn && liveEval?.lines[0]) {
+      return { cp: liveEval.lines[0].cp, mate: liveEval.lines[0].mate };
+    }
+    if (activeAnalyzedMove) {
+      return { cp: activeAnalyzedMove.evalAfterCp, mate: activeAnalyzedMove.evalAfterMate };
+    }
+    if (activeGame?.review && currentPly === 0) {
+      return { cp: 20, mate: undefined };
+    }
+    return { cp: 0, mate: undefined };
+  }, [liveAnalysisOn, liveEval, activeAnalyzedMove, activeGame, currentPly]);
+
+  const showEvalBar = Boolean(liveAnalysisOn || activeGame?.review) && !isDrillMode;
+
+  // Group plies into full-move pairs for 2-column Chess.com move list
+  const moveRows = useMemo(() => {
+    if (!activeGame) return [];
+    const rows: {
+      moveNumber: number;
+      white?: ChessGameRecord['plies'][number];
+      black?: ChessGameRecord['plies'][number];
+      whiteAnalyzed?: AnalyzedMove;
+      blackAnalyzed?: AnalyzedMove;
+    }[] = [];
+
+    for (let i = 0; i < activeGame.plies.length; i++) {
+      const p = activeGame.plies[i];
+      const analyzed = activeGame.review?.moves[i];
+      let row = rows[rows.length - 1];
+      if (!row || row.moveNumber !== p.moveNumber) {
+        row = { moveNumber: p.moveNumber };
+        rows.push(row);
+      }
+      if (p.color === 'white') {
+        row.white = p;
+        row.whiteAnalyzed = analyzed;
+      } else {
+        row.black = p;
+        row.blackAnalyzed = analyzed;
+      }
+    }
+    return rows;
+  }, [activeGame]);
+
+  // Max time spent across game for scaling the mini time bars in the move list
+  const maxTimeSpent = useMemo(() => {
+    if (!activeGame) return 10;
+    let m = 5;
+    for (const p of activeGame.plies) {
+      if (p.timeSpentSec && p.timeSpentSec > m) m = p.timeSpentSec;
+    }
+    return m;
+  }, [activeGame]);
+
+  // Quick highlight summary strip right above the big green CTA (matching Screenshot 1!)
+  const quickHighlights = useMemo(() => {
+    if (!activeGame?.review) return [];
+    const side = activeGame.userSide === 'black' ? 'black' : 'white';
+    const counts = side === 'white' ? activeGame.review.white.counts : activeGame.review.black.counts;
+    const order: MoveClassification[] = ['brilliant', 'great', 'best', 'excellent', 'blunder', 'mistake'];
+    return order
+      .filter((k) => counts[k] > 0)
+      .slice(0, 3)
+      .map((k) => ({ key: k, count: counts[k], label: CLASSIFICATION_MAP[k].label }));
+  }, [activeGame]);
+
+  // Filtered Turning Points
+  const turningPoints = useMemo(() => {
+    if (!activeGame?.review) return [];
+    const userSide = activeGame.userSide === 'black' ? 'black' : activeGame.userSide === 'white' ? 'white' : null;
+    return activeGame.review.moves.filter((m) => {
+      if (!m.isTurningPoint) return false;
+      if (tpSideOnly && userSide && m.color !== userSide) return false;
+      if (tpFilter !== 'all' && m.turningPointKind !== tpFilter) return false;
+      return true;
+    });
+  }, [activeGame, tpFilter, tpSideOnly]);
+
+  // Current Opening label for header inside Moves tab
+  const currentOpeningHeader = useMemo(() => {
+    if (currentPly === 0 && !explore) return 'Starting Position';
+    if (activeAnalyzedMove?.openingName) return activeAnalyzedMove.openingName;
+    const book = lookupOfflineBook(displayedFen);
+    if (book.openingName) return book.openingName;
+    return activeGame?.review?.openingName || activeGame?.headers.opening || 'Game Analysis';
+  }, [currentPly, explore, activeAnalyzedMove, displayedFen, activeGame]);
+
+  // Update game userSide or collection
+  const updateActiveGameMeta = async (patch: Partial<ChessGameRecord>) => {
+    if (!activeGame) return;
+    const updated = { ...activeGame, ...patch };
+    await saveGame(updated);
+    setGames((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+    if (patch.userSide === 'white' || patch.userSide === 'black') {
+      setBoardOrientation(patch.userSide);
+    }
+  };
+
+  // Player bar metadata based on orientation
+  const topPlayer =
+    boardOrientation === 'white'
+      ? {
+          name: activeGame?.headers.black || 'Black',
+          elo: activeGame?.headers.blackElo,
+          clock: blackClockText,
+          isWhite: false,
+          isUser: activeGame?.collection === 'my-games' && activeGame?.userSide === 'black',
+        }
+      : {
+          name: activeGame?.headers.white || 'White',
+          elo: activeGame?.headers.whiteElo,
+          clock: whiteClockText,
+          isWhite: true,
+          isUser: activeGame?.collection === 'my-games' && activeGame?.userSide === 'white',
+        };
+
+  const bottomPlayer =
+    boardOrientation === 'white'
+      ? {
+          name: activeGame?.headers.white || 'White',
+          elo: activeGame?.headers.whiteElo,
+          clock: whiteClockText,
+          isWhite: true,
+          isUser: activeGame?.collection === 'my-games' && activeGame?.userSide === 'white',
+        }
+      : {
+          name: activeGame?.headers.black || 'Black',
+          elo: activeGame?.headers.blackElo,
+          clock: blackClockText,
+          isWhite: false,
+          isUser: activeGame?.collection === 'my-games' && activeGame?.userSide === 'black',
+        };
+
+  const renderMobileBottomNav = () => (
+    <nav
+      aria-label="Primary navigation"
+      className="min-[900px]:hidden shrink-0 grid grid-cols-5 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] safe-bottom"
+    >
+      <button
+        type="button"
+        onClick={() => setTopTab('analysis')}
+        className={`flex flex-col items-center justify-center py-2 min-h-[54px] gap-0.5 text-[10px] font-bold transition ${
+          topTab === 'analysis' ? 'text-[#81b64c]' : 'text-[var(--text-muted)]'
+        }`}
+      >
+        <Activity size={19} />
+        <span>Analysis</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          setUploadDefaultCollection(topTab === 'study-pgns' ? 'study-pgns' : 'my-games');
+          setUploadOpen(true);
+        }}
+        className="flex flex-col items-center justify-center py-2 min-h-[54px] gap-0.5 text-[10px] font-bold text-[var(--text-muted)] active:text-[#81b64c] transition"
+      >
+        <PlusSquare size={19} />
+        <span>Upload</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setTopTab('my-games')}
+        className={`flex flex-col items-center justify-center py-2 min-h-[54px] gap-0.5 text-[10px] font-bold transition ${
+          topTab === 'my-games' ? 'text-[#81b64c]' : 'text-[var(--text-muted)]'
+        }`}
+      >
+        <Trophy size={19} />
+        <span>My Games</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setTopTab('study-pgns')}
+        className={`flex flex-col items-center justify-center py-2 min-h-[54px] gap-0.5 text-[10px] font-bold transition ${
+          topTab === 'study-pgns' ? 'text-[#81b64c]' : 'text-[var(--text-muted)]'
+        }`}
+      >
+        <BookOpen size={19} />
+        <span>Study</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setTopTab('improvement')}
+        className={`flex flex-col items-center justify-center py-2 min-h-[54px] gap-0.5 text-[10px] font-bold transition ${
+          topTab === 'improvement' ? 'text-[#81b64c]' : 'text-[var(--text-muted)]'
+        }`}
+      >
+        <TrendingUp size={19} />
+        <span>Progress</span>
+      </button>
+    </nav>
+  );
+
+  return (
+    <div className="h-[100dvh] w-screen overflow-hidden flex flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
+      {/* Main Content Area: Full-Width Improvement View OR Responsive Chess.com Split / Mobile Layout */}
+      {topTab === 'improvement' ? (
+        <div className="flex-1 min-h-0 flex flex-col">
+          {/* Header Bar for Improvement view (desktop full nav, mobile compact header) */}
+          <header className="flex items-center justify-between px-3.5 sm:px-4 py-2.5 bg-[var(--bg-sidebar)] border-b border-[var(--border-subtle)] shrink-0 safe-top">
+            <div className="flex items-center gap-2 font-extrabold text-sm">
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-[#81b64c] text-white">
+                <Star size={14} fill="currentColor" />
+              </span>
+              <span>ChessReview Studio</span>
+            </div>
+            <nav className="flex items-center gap-1">
+              <div className="hidden min-[900px]:flex items-center gap-1">
+                {(
+                  [
+                    { id: 'analysis', label: 'Analysis', icon: Activity },
+                    { id: 'my-games', label: 'My Games', icon: Trophy },
+                    { id: 'study-pgns', label: 'Study PGNs', icon: BookOpen },
+                    { id: 'improvement', label: 'Improvement', icon: TrendingUp },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setTopTab(id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
+                      topTab === id
+                        ? 'bg-[#81b64c]/20 text-[#81b64c]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
+                    }`}
+                  >
+                    <Icon size={14} />
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setUploadDefaultCollection('my-games');
+                  setUploadOpen(true);
+                }}
+                className="ml-1 inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md bg-[#81b64c] text-white text-xs font-bold hover:brightness-105"
+              >
+                <PlusSquare size={14} />
+                <span>Upload PGN</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="p-2 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
+                title="Settings"
+                aria-label="Settings"
+              >
+                <Settings size={16} />
+              </button>
+            </nav>
+          </header>
+
+          <div className="flex-1 min-h-0">
+            <ImprovementView
+              games={games}
+              onJumpToGameMove={(gameId, ply) => {
+                const target = games.find((g) => g.id === gameId);
+                if (target) handleSelectGame(target, ply);
+              }}
+            />
+          </div>
+          {renderMobileBottomNav()}
+        </div>
+      ) : (
+        <div className="flex-1 min-h-0 flex flex-col min-[900px]:flex-row">
+          {/* LEFT / TOP STAGE: Eval Bar + Player Bars + Main Chessboard (hidden on mobile when browsing Library) */}
+          <main
+            className={`${
+              topTab === 'analysis' ? 'flex' : 'hidden min-[900px]:flex'
+            } min-[900px]:flex-1 min-w-0 shrink-0 min-[900px]:min-h-0 items-center justify-center px-2 pt-1.5 pb-1 sm:px-4 sm:pt-3 sm:pb-2 min-[900px]:p-5 safe-top overflow-hidden`}
+          >
+            <div className="flex flex-col items-center gap-1.5 w-full max-w-[820px] min-[900px]:h-full min-[900px]:max-h-[820px] justify-center">
+              <div className="flex items-stretch gap-1.5 sm:gap-3 w-full justify-center">
+                {/* Vertical Eval Bar (aligned strictly with board + player bars) */}
+                {showEvalBar && (
+                  <div className="py-8 sm:py-9 min-[900px]:py-11 flex">
+                    <EvalBar
+                      cp={evalBarScore.cp}
+                      mate={evalBarScore.mate}
+                      orientation={boardOrientation}
+                    />
+                  </div>
+                )}
+
+                {/* Board + Top/Bottom Player Bars Column */}
+                <div className="flex flex-col justify-center gap-1 sm:gap-1.5 min-[900px]:gap-2 w-full max-w-[min(calc(100vw-40px),calc(40dvh),430px)] sm:max-w-[min(78vw,calc(45dvh),490px)] min-[900px]:max-w-[min(calc(100dvh-118px),680px)]">
+                  {/* Top Player Bar */}
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                      <div
+                        className={`w-6 h-6 sm:w-7 sm:h-7 rounded-[4px] flex items-center justify-center shrink-0 ${
+                          topPlayer.isWhite
+                            ? 'bg-[#e6e5e0] text-[#262421]'
+                            : 'bg-[#3d3b38] text-[#e6e5e0]'
+                        }`}
+                      >
+                        <User size={14} />
+                      </div>
+                      <span className="text-xs sm:text-sm font-bold truncate">{topPlayer.name}</span>
+                      {topPlayer.elo && (
+                        <span className="text-[11px] sm:text-xs text-[var(--text-muted)]">
+                          ({topPlayer.elo})
+                        </span>
+                      )}
+                      {topPlayer.isUser && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#81b64c]/20 text-[#81b64c] text-[10px] font-bold">
+                          You
+                        </span>
+                      )}
+                      {activeGame?.collection === 'study-pgns' && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#5c8bb0]/20 text-[#7fb2db] text-[10px] font-bold">
+                          Study
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <div
+                        className={`px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-[4px] font-mono-chess font-bold text-xs sm:text-sm min-w-[62px] sm:min-w-[74px] text-center ${
+                          topPlayer.isWhite
+                            ? 'bg-[#f4f3ef] text-[#262421]'
+                            : 'bg-[#21201d] text-[#d6d4d0] border border-[var(--border-subtle)]'
+                        }`}
+                      >
+                        {topPlayer.clock}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSettingsOpen(true)}
+                        className="p-1.5 rounded hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)]"
+                        title="Settings"
+                        aria-label="Settings"
+                      >
+                        <Settings size={15} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Exploration Banner (when stepping custom lines) */}
+                  {explore && (
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-md bg-[#5c8bb0]/20 border border-[#5c8bb0]/40 text-[11px]">
+                      <div className="flex items-center gap-1.5 truncate">
+                        <Sparkles size={12} className="text-[#7fb2db] shrink-0" />
+                        <span className="font-semibold text-[#96c4e6]">Line:</span>
+                        <span className="font-mono-chess truncate">
+                          {explore.sans.slice(0, explore.index).join(' ')}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setExplore(null)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--bg-sidebar)] hover:bg-[var(--bg-surface-hover)] text-[10px] font-bold shrink-0"
+                      >
+                        <RotateCcw size={10} />
+                        Back
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Main Chessboard */}
+                  <ChessBoard
+                    fen={displayedFen}
+                    orientation={boardOrientation}
+                    theme={profile.boardTheme}
+                    lastMove={boardLastMove}
+                    arrows={boardArrows}
+                    badge={boardBadge}
+                    hintSquare={boardHintSquare}
+                    interactive={Boolean(activeGame)}
+                    onMove={handleBoardMove}
+                  />
+
+                  {/* Bottom Player Bar */}
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                      <div
+                        className={`w-6 h-6 sm:w-7 sm:h-7 rounded-[4px] flex items-center justify-center shrink-0 ${
+                          bottomPlayer.isWhite
+                            ? 'bg-[#e6e5e0] text-[#262421]'
+                            : 'bg-[#3d3b38] text-[#e6e5e0]'
+                        }`}
+                      >
+                        <User size={14} />
+                      </div>
+                      <span className="text-xs sm:text-sm font-bold truncate">
+                        {bottomPlayer.name}
+                      </span>
+                      {bottomPlayer.elo && (
+                        <span className="text-[11px] sm:text-xs text-[var(--text-muted)]">
+                          ({bottomPlayer.elo})
+                        </span>
+                      )}
+                      {bottomPlayer.isUser && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#81b64c]/20 text-[#81b64c] text-[10px] font-bold">
+                          You
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      className={`px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-[4px] font-mono-chess font-bold text-xs sm:text-sm min-w-[62px] sm:min-w-[74px] text-center ${
+                        bottomPlayer.isWhite
+                          ? 'bg-[#f4f3ef] text-[#262421]'
+                          : 'bg-[#21201d] text-[#d6d4d0] border border-[var(--border-subtle)]'
+                      }`}
+                    >
+                      {bottomPlayer.clock}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Mobile & iPad Portrait Inline Playback Bar right under the board */}
+              {activeGame && (
+                <div className="min-[900px]:hidden grid grid-cols-6 gap-1 w-full max-w-[min(calc(100vw-16px),460px)] sm:max-w-[520px] pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => goToPly(0, true)}
+                    disabled={currentPly === 0 && !explore}
+                    className="h-9 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
+                    aria-label="Start position"
+                  >
+                    <ChevronsLeft size={17} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (explore) {
+                        if (explore.index > 0) setExplore({ ...explore, index: explore.index - 1 });
+                        else setExplore(null);
+                      } else {
+                        goToPly(currentPly - 1);
+                      }
+                    }}
+                    disabled={currentPly === 0 && !explore}
+                    className="h-9 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
+                    aria-label="Previous move"
+                  >
+                    <ChevronLeft size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (currentPly >= activeGame.plies.length) {
+                        goToPly(0, true);
+                        setIsPlaying(true);
+                      } else {
+                        setIsPlaying((p) => !p);
+                      }
+                    }}
+                    className="h-9 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] flex items-center justify-center"
+                    aria-label={isPlaying ? 'Pause' : 'Play'}
+                  >
+                    {isPlaying ? <Pause size={16} /> : <Play size={16} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (explore && explore.index < explore.fens.length - 1) {
+                        setExplore({ ...explore, index: explore.index + 1 });
+                      } else {
+                        goToPly(currentPly + 1);
+                      }
+                    }}
+                    disabled={!explore && currentPly >= activeGame.plies.length}
+                    className="h-9 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
+                    aria-label="Next move"
+                  >
+                    <ChevronRight size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => goToPly(activeGame.plies.length, true)}
+                    disabled={!explore && currentPly >= activeGame.plies.length}
+                    className="h-9 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
+                    aria-label="End position"
+                  >
+                    <ChevronsRight size={17} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBoardOrientation((o) => (o === 'white' ? 'black' : 'white'))
+                    }
+                    className="h-9 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] flex items-center justify-center text-[var(--text-secondary)]"
+                    aria-label="Flip board"
+                  >
+                    <ArrowUpDown size={15} />
+                  </button>
+                </div>
+              )}
+            </div>
+          </main>
+
+          {/* RIGHT / LOWER PANEL (Desktop Sidebar + Mobile Scrollable Sheet) */}
+          <aside className="flex-1 min-[900px]:flex-none w-full min-[900px]:w-[400px] lg:w-[420px] xl:w-[445px] shrink-0 bg-[var(--bg-sidebar)] border-t min-[900px]:border-t-0 min-[900px]:border-l border-[var(--border-subtle)] flex flex-col min-h-0 min-[900px]:h-full">
+            {/* Desktop Top Icon Navigation Bar (hidden on mobile — moved to thumb-friendly bottom nav) */}
+            <nav className="hidden min-[900px]:grid grid-cols-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0">
+              <button
+                type="button"
+                onClick={() => setTopTab('analysis')}
+                className={`flex flex-col items-center justify-center py-2.5 gap-1 text-[11px] font-semibold transition border-b-2 ${
+                  topTab === 'analysis'
+                    ? 'bg-[var(--bg-sidebar)] text-[var(--text-primary)] border-[#81b64c]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] border-transparent'
+                }`}
+              >
+                <Activity size={17} />
+                <span>Analysis</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setUploadDefaultCollection(
+                    topTab === 'study-pgns' ? 'study-pgns' : 'my-games',
+                  );
+                  setUploadOpen(true);
+                }}
+                className="flex flex-col items-center justify-center py-2.5 gap-1 text-[11px] font-semibold text-[var(--text-muted)] hover:text-[#81b64c] transition border-b-2 border-transparent"
+              >
+                <PlusSquare size={17} />
+                <span>Upload</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTopTab('my-games')}
+                className={`flex flex-col items-center justify-center py-2.5 gap-1 text-[11px] font-semibold transition border-b-2 ${
+                  topTab === 'my-games'
+                    ? 'bg-[var(--bg-sidebar)] text-[var(--text-primary)] border-[#81b64c]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] border-transparent'
+                }`}
+              >
+                <Trophy size={17} />
+                <span>My Games</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTopTab('study-pgns')}
+                className={`flex flex-col items-center justify-center py-2.5 gap-1 text-[11px] font-semibold transition border-b-2 ${
+                  topTab === 'study-pgns'
+                    ? 'bg-[var(--bg-sidebar)] text-[var(--text-primary)] border-[#81b64c]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] border-transparent'
+                }`}
+              >
+                <BookOpen size={17} />
+                <span>Study</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTopTab('improvement')}
+                className="flex flex-col items-center justify-center py-2.5 gap-1 text-[11px] font-semibold text-[var(--text-muted)] hover:text-[#81b64c] transition border-b-2 border-transparent"
+              >
+                <TrendingUp size={17} />
+                <span>Progress</span>
+              </button>
+            </nav>
+
+            {/* SIDEBAR BODY */}
+            {topTab === 'my-games' || topTab === 'study-pgns' ? (
+              <LibraryView
+                collection={topTab}
+                games={games}
+                activeGameId={activeGameId}
+                onSelectGame={(g) => handleSelectGame(g, 0)}
+                onDeleteGame={handleDeleteGame}
+                onOpenUpload={(col) => {
+                  setUploadDefaultCollection(col);
+                  setUploadOpen(true);
+                }}
+              />
+            ) : !activeGame ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-3">
+                <Trophy size={36} className="text-[#81b64c]" />
+                <h2 className="text-base font-extrabold m-0">Upload Your First PGN</h2>
+                <p className="text-xs text-[var(--text-muted)] m-0 max-w-xs">
+                  Upload a game you played or a master game you want to study to run Stockfish 19
+                  Lite move-by-move review.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUploadDefaultCollection('my-games');
+                    setUploadOpen(true);
+                  }}
+                  className="btn-review-green px-5 py-2.5 rounded-lg text-sm cursor-pointer"
+                >
+                  Upload PGN
+                </button>
+              </div>
+            ) : sidebarMode === 'scorecard' && activeGame.review ? (
+              /* SCREENSHOT 2: GAME REVIEW SCORECARD */
+              <GameScorecard
+                game={activeGame}
+                currentPly={currentPly}
+                onSelectPly={(ply) => goToPly(ply)}
+                onStartReview={() => {
+                  setSidebarMode('workspace');
+                  setSubTab('moves');
+                  if (currentPly === 0 && activeGame.plies.length > 0) {
+                    goToPly(1, true);
+                  }
+                }}
+                onJumpToClassification={(side, cls) => {
+                  const found = activeGame.review?.moves.find(
+                    (m) => m.color === side && m.classification === cls,
+                  );
+                  if (found) {
+                    setSidebarMode('workspace');
+                    setSubTab('moves');
+                    goToPly(found.ply);
+                  }
+                }}
+                onBackToMoves={() => setSidebarMode('workspace')}
+              />
+            ) : (
+              /* SCREENSHOT 1 & 3: WORKSPACE (Moves + Commentary / Turning Points / Retry Mistakes / Openings / Info) */
+              <div className="flex-1 min-h-0 flex flex-col">
+                {/* Panel Sub-tabs */}
+                <div className="flex items-center border-b border-[var(--border-subtle)] px-1 shrink-0 overflow-x-auto">
+                  {(
+                    [
+                      { id: 'moves', label: 'Moves' },
+                      {
+                        id: 'turning-points',
+                        label: activeGame.review
+                          ? `Key (${activeGame.review.turningPointPlies.length})`
+                          : 'Key',
+                      },
+                      {
+                        id: 'retry',
+                        label: activeGame.review ? `Retry (${drillMistakes.length})` : 'Retry',
+                      },
+                      { id: 'openings', label: 'Openings' },
+                      { id: 'info', label: 'Info' },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        setSubTab(t.id);
+                        if (t.id === 'retry') {
+                          setDrillFeedback({ status: 'idle', message: '' });
+                          setDrillHint(false);
+                          setDrillPreviewFen(null);
+                          setDrillLastMove(null);
+                        }
+                      }}
+                      className={`flex-1 whitespace-nowrap py-2.5 px-2 text-xs font-bold border-b-2 transition ${
+                        subTab === t.id
+                          ? 'border-[var(--text-primary)] text-[var(--text-primary)]'
+                          : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* SUB-TAB 1: MOVES (Screenshot 1 + Live Engine + Commentary) */}
+                {subTab === 'moves' && (
+                  <div className="flex-1 min-h-0 flex flex-col">
+                    {/* Stockfish Live Analysis Toggle Row */}
+                    <div className="flex items-center justify-between px-3.5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 shrink-0">
+                      <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={liveAnalysisOn}
+                          onChange={(e) => setLiveAnalysisOn(e.target.checked)}
+                          className="sr-only peer"
+                        />
+                        <span className="w-8 h-4 rounded-full bg-[var(--border-strong)] peer-checked:bg-[#81b64c] relative transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-3 after:h-3 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4" />
+                        <span>Analysis</span>
+                      </label>
+
+                      <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                        {liveAnalyzing && (
+                          <Loader2 size={11} className="animate-spin text-[#81b64c]" />
+                        )}
+                        <span>Stockfish 19 Lite</span>
+                        {liveAnalysisOn && liveEval && (
+                          <span className="font-mono-chess text-[10px]">d{liveEval.depth}</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSettingsOpen(true)}
+                          className="p-0.5 hover:text-[var(--text-primary)]"
+                          title="Engine settings"
+                        >
+                          <Settings size={13} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Live MultiPV Engine Lines when toggle is ON */}
+                    {liveAnalysisOn && liveEval && liveEval.lines.length > 0 && (
+                      <div className="px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col gap-1 shrink-0">
+                        {liveEval.lines.slice(0, 3).map((line) => (
+                          <button
+                            key={line.multipv}
+                            type="button"
+                            onClick={() =>
+                              previewVariationFromFen(currentPly, displayedFen, line.pvUci)
+                            }
+                            className="w-full flex items-center gap-2 text-left text-[11px] hover:bg-[var(--bg-surface-hover)] rounded px-1.5 py-0.5 transition"
+                          >
+                            <span
+                              className={`font-mono-chess font-bold px-1.5 py-0.5 rounded text-[10px] min-w-[42px] text-center shrink-0 ${
+                                (line.cp ?? 0) >= 0 || (line.mate ?? -1) > 0
+                                  ? 'bg-[#f0efe9] text-[#262421]'
+                                  : 'bg-[#1c1b19] text-[#f0efe9] border border-[var(--border-strong)]'
+                              }`}
+                            >
+                              {formatEvalLabel(line.cp, line.mate)}
+                            </span>
+                            <span className="font-mono-chess text-[var(--text-secondary)] truncate">
+                              {line.pvSan.slice(0, 7).join(' ')}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Inline Coach Commentary Card (when reviewed & a move is selected) */}
+                    {activeAnalyzedMove && !explore && (
+                      <div className="px-3.5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col gap-1.5 shrink-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <ClassificationBadge
+                              classification={activeAnalyzedMove.classification}
+                              size="md"
+                            />
+                            <span className="text-xs font-extrabold truncate">
+                              {activeAnalyzedMove.coachHeadline}
+                            </span>
+                          </div>
+                          <span className="font-mono-chess text-[11px] font-bold px-1.5 py-0.5 rounded bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] shrink-0">
+                            {formatEvalLabel(
+                              activeAnalyzedMove.evalAfterCp,
+                              activeAnalyzedMove.evalAfterMate,
+                            )}
+                          </span>
+                        </div>
+
+                        <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed m-0">
+                          {activeAnalyzedMove.commentary}
+                        </p>
+
+                        {/* Clickable Best Line & Book Line preview chips */}
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {activeAnalyzedMove.bestMoveSan &&
+                            activeAnalyzedMove.bestMoveUci !== activeAnalyzedMove.uci && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  previewVariationFromFen(
+                                    currentPly,
+                                    activeAnalyzedMove.fenBefore,
+                                    activeAnalyzedMove.topLines[0]?.pvUci || [
+                                      activeAnalyzedMove.bestMoveUci,
+                                    ],
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#81b64c]/20 text-[#9ad162] border border-[#81b64c]/40 text-[10px] font-bold hover:bg-[#81b64c]/30 transition"
+                              >
+                                <Star size={10} fill="currentColor" />
+                                Show Best: {activeAnalyzedMove.bestMoveSan}
+                              </button>
+                            )}
+                          {activeAnalyzedMove.topLines[1]?.pvSan[0] && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                previewVariationFromFen(
+                                  currentPly,
+                                  activeAnalyzedMove.fenBefore,
+                                  activeAnalyzedMove.topLines[1].pvUci,
+                                )
+                              }
+                              className="px-2 py-0.5 rounded bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                              Alt: {activeAnalyzedMove.topLines[1].pvSan.slice(0, 3).join(' ')}
+                            </button>
+                          )}
+                          {activeAnalyzedMove.isTurningPoint && (
+                            <button
+                              type="button"
+                              onClick={() => setSubTab('turning-points')}
+                              className="ml-auto inline-flex items-center gap-1 text-[10px] font-bold text-[#7fb2db] hover:underline"
+                            >
+                              <Target size={11} />
+                              Turning Point Diagram
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Opening / Starting Position Strip */}
+                    <div className="flex items-center justify-between px-3.5 py-1.5 text-[11px] text-[var(--text-muted)] border-b border-[var(--border-subtle)] shrink-0">
+                      <span className="truncate font-medium">{currentOpeningHeader}</span>
+                      {activeGame.review && (
+                        <button
+                          type="button"
+                          onClick={() => setSidebarMode('scorecard')}
+                          className="inline-flex items-center gap-1 text-[#81b64c] font-bold hover:underline shrink-0 ml-2"
+                        >
+                          <BarChart3 size={12} />
+                          Scorecard
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Two-Column Figurine Move List + Move Time Bars (Screenshot 1) */}
+                    <div className="flex-1 min-h-0 overflow-y-auto px-2 py-1">
+                      {moveRows.map((row) => {
+                        const wActive = !explore && row.white?.ply === currentPly;
+                        const bActive = !explore && row.black?.ply === currentPly;
+                        const isEvenRow = row.moveNumber % 2 === 0;
+
+                        return (
+                          <div key={row.moveNumber} className="flex flex-col">
+                            <div
+                              ref={wActive || bActive ? activeMoveRowRef : undefined}
+                              className={`grid grid-cols-[30px_1fr_1fr_68px] items-center rounded px-1.5 py-1 text-xs ${
+                                isEvenRow ? 'bg-[var(--bg-surface)]/45' : ''
+                              }`}
+                            >
+                              {/* Move number */}
+                              <span className="text-[11px] text-[var(--text-muted)] font-mono-chess">
+                                {row.moveNumber}.
+                              </span>
+
+                              {/* White Move */}
+                              {row.white ? (
+                                <button
+                                  type="button"
+                                  onClick={() => goToPly(row.white!.ply)}
+                                  className={`flex items-center gap-1.5 px-1.5 py-0.5 rounded text-left font-semibold transition ${
+                                    wActive
+                                      ? 'bg-[#81b64c]/30 text-[var(--text-primary)] ring-1 ring-[#81b64c]/60'
+                                      : 'hover:bg-[var(--bg-surface-hover)]'
+                                  }`}
+                                >
+                                  {row.whiteAnalyzed && (
+                                    <ClassificationBadge
+                                      classification={row.whiteAnalyzed.classification}
+                                      size="xs"
+                                    />
+                                  )}
+                                  <FigurineSan san={row.white.san} />
+                                </button>
+                              ) : (
+                                <span />
+                              )}
+
+                              {/* Black Move */}
+                              {row.black ? (
+                                <button
+                                  type="button"
+                                  onClick={() => goToPly(row.black!.ply)}
+                                  className={`flex items-center gap-1.5 px-1.5 py-0.5 rounded text-left font-semibold transition ${
+                                    bActive
+                                      ? 'bg-[#81b64c]/30 text-[var(--text-primary)] ring-1 ring-[#81b64c]/60'
+                                      : 'hover:bg-[var(--bg-surface-hover)]'
+                                  }`}
+                                >
+                                  {row.blackAnalyzed && (
+                                    <ClassificationBadge
+                                      classification={row.blackAnalyzed.classification}
+                                      size="xs"
+                                    />
+                                  )}
+                                  <FigurineSan san={row.black.san} />
+                                </button>
+                              ) : (
+                                <span />
+                              )}
+
+                              {/* Per-move Time Bars (Screenshot 1 right-edge mini bars) */}
+                              <div className="flex flex-col items-end gap-0.5 text-[9px] font-mono-chess text-[var(--text-muted)]">
+                                {row.white?.timeSpentSec !== undefined && (
+                                  <div className="flex items-center gap-1 w-full justify-end">
+                                    <div
+                                      className="h-1.5 rounded-[1px] bg-[#e6e5e0]"
+                                      style={{
+                                        width: `${Math.max(4, Math.min(30, (row.white.timeSpentSec / maxTimeSpent) * 30))}px`,
+                                      }}
+                                    />
+                                    <span className="w-7 text-right">
+                                      {formatSpentTime(row.white.timeSpentSec)}
+                                    </span>
+                                  </div>
+                                )}
+                                {row.black?.timeSpentSec !== undefined && (
+                                  <div className="flex items-center gap-1 w-full justify-end">
+                                    <div
+                                      className="h-1.5 rounded-[1px] bg-[#75726d]"
+                                      style={{
+                                        width: `${Math.max(4, Math.min(30, (row.black.timeSpentSec / maxTimeSpent) * 30))}px`,
+                                      }}
+                                    />
+                                    <span className="w-7 text-right">
+                                      {formatSpentTime(row.black.timeSpentSec)}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Render any PGN comments / embedded Study Variations */}
+                            {[row.white, row.black].map(
+                              (sidePly) =>
+                                sidePly &&
+                                (sidePly.pgnComment || sidePly.pgnVariations) && (
+                                  <div
+                                    key={`note-${sidePly.ply}`}
+                                    className="ml-8 mb-1 px-2 py-1 rounded bg-[var(--bg-surface)] border-l-2 border-[#5c8bb0] text-[11px] text-[var(--text-secondary)] flex flex-col gap-1"
+                                  >
+                                    {sidePly.pgnComment && <span>{sidePly.pgnComment}</span>}
+                                    {sidePly.pgnVariations?.map((v, vi) => (
+                                      <button
+                                        key={vi}
+                                        type="button"
+                                        onClick={() =>
+                                          previewVariationFromFen(
+                                            sidePly.ply,
+                                            sidePly.fenBefore,
+                                            v.uciMoves,
+                                          )
+                                        }
+                                        className="self-start text-left font-mono-chess text-[10px] text-[#7fb2db] hover:underline"
+                                      >
+                                        Variation: ({v.moves.slice(0, 6).join(' ')})
+                                      </button>
+                                    ))}
+                                  </div>
+                                ),
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Quick Highlight Summary Strip + Big Green "Game Review" Button (Screenshot 1!) */}
+                    <div className="px-3.5 pt-2.5 pb-2 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] flex flex-col gap-2 shrink-0">
+                      {reviewing ? (
+                        <div className="flex flex-col gap-1.5 py-1">
+                          <div className="flex items-center justify-between text-xs font-semibold">
+                            <span className="inline-flex items-center gap-1.5 truncate">
+                              <Loader2 size={14} className="animate-spin text-[#81b64c]" />
+                              {reviewProgress.stage}
+                            </span>
+                            <span className="font-mono-chess text-[#81b64c]">
+                              {reviewProgress.percent}%
+                            </span>
+                          </div>
+                          <div className="h-2 w-full rounded-full bg-[var(--bg-surface)] overflow-hidden">
+                            <div
+                              className="h-full bg-[#81b64c] transition-all duration-200"
+                              style={{ width: `${reviewProgress.percent}%` }}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          {quickHighlights.length > 0 && (
+                            <div className="flex items-center justify-center flex-wrap gap-3 text-xs font-semibold">
+                              {quickHighlights.map((h) => (
+                                <span key={h.key} className="inline-flex items-center gap-1">
+                                  <ClassificationBadge classification={h.key} size="xs" />
+                                  <span style={{ color: CLASSIFICATION_MAP[h.key].color }}>
+                                    {h.count} {h.label}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleRunGameReview(false)}
+                              className="btn-review-green flex-1 py-2.5 rounded-lg text-sm flex items-center justify-center gap-2 cursor-pointer"
+                            >
+                              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-white text-[#6ca137]">
+                                <Star size={12} fill="currentColor" />
+                              </span>
+                              <span>
+                                {activeGame.review ? 'View Game Review' : 'Game Review'}
+                              </span>
+                            </button>
+                            {activeGame.review && (
+                              <button
+                                type="button"
+                                onClick={() => handleRunGameReview(true)}
+                                className="px-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold"
+                                title="Re-run Stockfish Review"
+                              >
+                                <RotateCcw size={14} />
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* SUB-TAB 2: TURNING POINTS & INTERACTIVE MINI-DIAGRAMS */}
+                {subTab === 'turning-points' && (
+                  <div className="flex-1 min-h-0 flex flex-col">
+                    {!activeGame.review ? (
+                      <div className="p-6 flex flex-col items-center text-center gap-3">
+                        <Target size={32} className="text-[#81b64c]" />
+                        <p className="text-xs text-[var(--text-secondary)] m-0">
+                          Run <strong>Game Review</strong> first to detect your positive &amp;
+                          negative turning points and build interactive position diagrams.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => handleRunGameReview(false)}
+                          className="btn-review-green px-5 py-2 rounded-lg text-xs cursor-pointer"
+                        >
+                          Run Game Review
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        {/* Filter Pills */}
+                        <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0 flex-wrap">
+                          <div className="flex gap-1">
+                            {(
+                              [
+                                { id: 'all', label: 'All' },
+                                { id: 'positive', label: 'Positive' },
+                                { id: 'negative', label: 'Mistakes' },
+                                { id: 'variation', label: 'Variations' },
+                              ] as const
+                            ).map((f) => (
+                              <button
+                                key={f.id}
+                                type="button"
+                                onClick={() => setTpFilter(f.id)}
+                                className={`px-2 py-1 rounded text-[11px] font-semibold transition ${
+                                  tpFilter === f.id
+                                    ? 'bg-[#81b64c] text-white'
+                                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
+                                }`}
+                              >
+                                {f.label}
+                              </button>
+                            ))}
+                          </div>
+                          {activeGame.collection === 'my-games' && (
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={tpSideOnly}
+                                onChange={(e) => setTpSideOnly(e.target.checked)}
+                                className="accent-[#81b64c]"
+                              />
+                              My moves
+                            </label>
+                          )}
+                        </div>
+
+                        <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
+                          {turningPoints.length === 0 ? (
+                            <div className="p-6 text-center text-xs text-[var(--text-muted)]">
+                              No turning points match this filter. Try switching to &ldquo;All&rdquo;.
+                            </div>
+                          ) : (
+                            turningPoints.map((mv) => (
+                              <TurningPointCard
+                                key={mv.ply}
+                                move={mv}
+                                orientation={boardOrientation}
+                                boardTheme={profile.boardTheme}
+                                onOpenOnBoard={(ply, lineUci) => {
+                                  setSubTab('moves');
+                                  if (lineUci && lineUci.length > 0 && mv.classification !== 'great' && mv.classification !== 'brilliant') {
+                                    previewVariationFromFen(ply, mv.fenBefore, lineUci);
+                                  } else {
+                                    goToPly(ply);
+                                  }
+                                }}
+                              />
+                            ))
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* SUB-TAB 3: RETRY MY MISTAKES */}
+                {subTab === 'retry' && (
+                  <div className="flex-1 min-h-0 flex flex-col">
+                    {!activeGame.review ? (
+                      <div className="p-6 flex flex-col items-center text-center gap-3">
+                        <RotateCcw size={32} className="text-[#81b64c]" />
+                        <p className="text-xs text-[var(--text-secondary)] m-0">
+                          Run <strong>Game Review</strong> to quiz yourself on your mistakes and
+                          blunders from this game.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => handleRunGameReview(false)}
+                          className="btn-review-green px-5 py-2 rounded-lg text-xs cursor-pointer"
+                        >
+                          Run Game Review
+                        </button>
+                      </div>
+                    ) : (
+                      <RetryMistakesPanel
+                        mistakes={drillMistakes}
+                        currentIdx={drillIdx}
+                        solvedPlies={drillSolved}
+                        feedback={drillFeedback}
+                        hintActive={drillHint}
+                        onSelectIndex={(idx) => {
+                          setDrillIdx(idx);
+                          setDrillFeedback({ status: 'idle', message: '' });
+                          setDrillHint(false);
+                          setDrillPreviewFen(null);
+                          setDrillLastMove(null);
+                        }}
+                        onRequestHint={() => setDrillHint(true)}
+                        onRevealAnswer={() => {
+                          if (!currentDrillMove) return;
+                          const applied = applyUciMove(
+                            currentDrillMove.fenBefore,
+                            currentDrillMove.bestMoveUci,
+                          );
+                          if (applied) {
+                            setDrillPreviewFen(applied.fen);
+                            setDrillLastMove({ from: applied.from, to: applied.to });
+                          }
+                          setDrillHint(false);
+                          setDrillFeedback({
+                            status: 'revealed',
+                            message: `${currentDrillMove.bestMoveSan} was Stockfish's best move. ${currentDrillMove.commentary}`,
+                          });
+                        }}
+                        onResetDrill={() => {
+                          setDrillIdx(0);
+                          setDrillSolved(new Set());
+                          setDrillFeedback({ status: 'idle', message: '' });
+                          setDrillHint(false);
+                          setDrillPreviewFen(null);
+                          setDrillLastMove(null);
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
+
+                {/* SUB-TAB 4: OPENINGS & BOOK LINES */}
+                {subTab === 'openings' && (
+                  <div className="flex-1 min-h-0 flex flex-col">
+                    <OpeningsPanel
+                      game={activeGame}
+                      currentFen={displayedFen}
+                      currentPly={currentPly}
+                      enableLichessExplorer={profile.enableLichessExplorer}
+                      onPlayBookMove={(uci) => {
+                        setSubTab('moves');
+                        handleBoardMove(uci);
+                      }}
+                      onJumpToPly={(ply) => {
+                        setSubTab('moves');
+                        goToPly(ply);
+                      }}
+                    />
+                  </div>
+                )}
+
+                {/* SUB-TAB 5: GAME INFO & PERSPECTIVE */}
+                {subTab === 'info' && (
+                  <div className="flex-1 min-h-0 overflow-y-auto p-3.5 flex flex-col gap-3.5 text-xs">
+                    {/* Your Side Selector */}
+                    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 flex flex-col gap-2">
+                      <span className="font-bold">Focus Perspective</span>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'white', label: 'I Played White' },
+                            { id: 'black', label: 'I Played Black' },
+                            { id: 'both', label: 'Both Sides' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => updateActiveGameMeta({ userSide: opt.id })}
+                            className={`py-1.5 px-2 rounded-md border text-[11px] font-semibold transition ${
+                              activeGame.userSide === opt.id
+                                ? 'border-[#81b64c] bg-[#81b64c]/20 text-[#81b64c]'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-sidebar)] hover:bg-[var(--bg-surface-hover)]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Collection Switcher */}
+                    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 flex flex-col gap-2">
+                      <span className="font-bold">Library Folder</span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => updateActiveGameMeta({ collection: 'my-games' })}
+                          className={`py-1.5 px-2 rounded-md border text-[11px] font-semibold ${
+                            activeGame.collection === 'my-games'
+                              ? 'border-[#81b64c] bg-[#81b64c]/20 text-[#81b64c]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-sidebar)]'
+                          }`}
+                        >
+                          My Games (Tracked)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateActiveGameMeta({ collection: 'study-pgns' })}
+                          className={`py-1.5 px-2 rounded-md border text-[11px] font-semibold ${
+                            activeGame.collection === 'study-pgns'
+                              ? 'border-[#5c8bb0] bg-[#5c8bb0]/20 text-[#7fb2db]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-sidebar)]'
+                          }`}
+                        >
+                          Study PGNs (Isolated)
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Headers Table */}
+                    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 flex flex-col gap-1.5">
+                      <span className="font-bold mb-1">PGN Details</span>
+                      {[
+                        ['Event', activeGame.headers.event],
+                        ['Site', activeGame.headers.site],
+                        ['Date', activeGame.headers.date],
+                        ['White', `${activeGame.headers.white}${activeGame.headers.whiteElo ? ` (${activeGame.headers.whiteElo})` : ''}`],
+                        ['Black', `${activeGame.headers.black}${activeGame.headers.blackElo ? ` (${activeGame.headers.blackElo})` : ''}`],
+                        ['Result', activeGame.headers.result],
+                        ['Time Control', activeGame.headers.timeControl],
+                        ['Opening', activeGame.review?.openingName || activeGame.headers.opening],
+                        ['ECO', activeGame.review?.eco || activeGame.headers.eco],
+                      ]
+                        .filter(([, v]) => Boolean(v))
+                        .map(([k, v]) => (
+                          <div key={k} className="flex justify-between gap-2 text-[11px]">
+                            <span className="text-[var(--text-muted)]">{k}</span>
+                            <span className="font-semibold text-right truncate">{v}</span>
+                          </div>
+                        ))}
+                    </div>
+
+                    {/* Export PGN actions */}
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(activeGame.pgn).catch(() => {});
+                          setCopiedNotice(true);
+                          setTimeout(() => setCopiedNotice(false), 1800);
+                        }}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] font-semibold"
+                      >
+                        <Copy size={13} />
+                        {copiedNotice ? 'Copied PGN!' : 'Copy PGN'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const blob = new Blob([activeGame.pgn], { type: 'application/x-chess-pgn' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `${activeGame.headers.white}-vs-${activeGame.headers.black}.pgn`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] font-semibold"
+                      >
+                        <Download size={13} />
+                        Download PGN
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* DESKTOP BOTTOM TRANSPORT CONTROLS (hidden on mobile — uses inline bar right under board) */}
+            {topTab === 'analysis' && activeGame && (
+              <div className="hidden min-[900px]:flex border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 flex-col gap-1.5 shrink-0">
+                <div className="grid grid-cols-5 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => goToPly(0, true)}
+                    disabled={currentPly === 0 && !explore}
+                    className="py-2 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center transition"
+                    title="Start position (Home)"
+                    aria-label="Start position"
+                  >
+                    <ChevronsLeft size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (explore) {
+                        if (explore.index > 0) setExplore({ ...explore, index: explore.index - 1 });
+                        else setExplore(null);
+                      } else {
+                        goToPly(currentPly - 1);
+                      }
+                    }}
+                    disabled={currentPly === 0 && !explore}
+                    className="py-2 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center transition"
+                    title="Previous move (Left Arrow)"
+                    aria-label="Previous move"
+                  >
+                    <ChevronLeft size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (currentPly >= activeGame.plies.length) {
+                        goToPly(0, true);
+                        setIsPlaying(true);
+                      } else {
+                        setIsPlaying((p) => !p);
+                      }
+                    }}
+                    className="py-2 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface-hover)] flex items-center justify-center transition"
+                    title={isPlaying ? 'Pause' : 'Auto-play game'}
+                    aria-label={isPlaying ? 'Pause' : 'Auto-play game'}
+                  >
+                    {isPlaying ? <Pause size={17} /> : <Play size={17} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (explore && explore.index < explore.fens.length - 1) {
+                        setExplore({ ...explore, index: explore.index + 1 });
+                      } else {
+                        goToPly(currentPly + 1);
+                      }
+                    }}
+                    disabled={!explore && currentPly >= activeGame.plies.length}
+                    className="py-2 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center transition"
+                    title="Next move (Right Arrow)"
+                    aria-label="Next move"
+                  >
+                    <ChevronRight size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => goToPly(activeGame.plies.length, true)}
+                    disabled={!explore && currentPly >= activeGame.plies.length}
+                    className="py-2 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center transition"
+                    title="End position (End)"
+                    aria-label="End position"
+                  >
+                    <ChevronsRight size={18} />
+                  </button>
+                </div>
+
+                {/* Bottom Utility Icon Strip */}
+                <div className="flex items-center justify-between px-1 text-[var(--text-muted)]">
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setUploadOpen(true)}
+                      className="hover:text-[var(--text-primary)] inline-flex items-center gap-1 text-[11px] font-medium"
+                      title="Upload PGN"
+                    >
+                      <PlusSquare size={14} />
+                      <span>Upload PGN</span>
+                    </button>
+                    {activeGame.review && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSidebarMode('workspace');
+                          setSubTab('retry');
+                        }}
+                        className="hover:text-[#81b64c] inline-flex items-center gap-1 text-[11px] font-medium"
+                        title="Retry My Mistakes"
+                      >
+                        <RotateCcw size={13} />
+                        <span>Retry Mistakes</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBoardOrientation((o) => (o === 'white' ? 'black' : 'white'))
+                      }
+                      className="hover:text-[var(--text-primary)] p-1"
+                      title="Flip board (F)"
+                      aria-label="Flip board"
+                    >
+                      <ArrowUpDown size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen(true)}
+                      className="hover:text-[var(--text-primary)] p-1"
+                      title="Settings"
+                      aria-label="Settings"
+                    >
+                      <Settings size={15} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </aside>
+          {renderMobileBottomNav()}
+        </div>
+      )}
+
+      {/* Native <dialog> Modals */}
+      <UploadPgnDialog
+        open={uploadOpen}
+        defaultCollection={uploadDefaultCollection}
+        usernames={profile.usernames}
+        onClose={() => setUploadOpen(false)}
+        onImport={handleImportGames}
+      />
+
+      <SettingsDialog
+        open={settingsOpen}
+        profile={profile}
+        onClose={() => setSettingsOpen(false)}
+        onSaveProfile={handleSaveProfile}
+        onBackupImported={reloadFromDb}
+      />
+    </div>
+  );
+}
+
+export default App;
