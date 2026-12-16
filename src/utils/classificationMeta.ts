@@ -130,6 +130,13 @@ export const BOARD_THEMES = {
     highlightLight: '#f5f682',
     highlightDark: '#b9ca43',
   },
+  'sage-paper': {
+    label: 'Sage Paper',
+    light: '#efe8d8',
+    dark: '#7d9f85',
+    highlightLight: '#ebe299',
+    highlightDark: '#b3b963',
+  },
   walnut: {
     label: 'Classic Walnut',
     light: '#f0d9b5',

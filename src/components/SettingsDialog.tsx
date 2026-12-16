@@ -215,7 +215,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           {/* Board Theme */}
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-bold">Board Colors</span>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {(Object.keys(BOARD_THEMES) as (keyof typeof BOARD_THEMES)[]).map((key) => {
                 const t = BOARD_THEMES[key];
                 return (

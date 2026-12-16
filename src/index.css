@@ -10,17 +10,21 @@
     color-scheme: light;
   }
 
-  /* Chess.com-inspired surface tokens using light-dark() */
-  --bg-app: light-dark(#f1f0ec, #302e2b);
-  --bg-sidebar: light-dark(#ffffff, #262421);
-  --bg-surface: light-dark(#f5f4f0, #21201d);
-  --bg-surface-hover: light-dark(#eae8e1, #383531);
-  --bg-elevated: light-dark(#ffffff, #383633);
-  --border-subtle: light-dark(#dfddd6, #3d3a36);
-  --border-strong: light-dark(#cbc8be, #4d4a45);
-  --text-primary: light-dark(#1f1e1c, #f0efed);
-  --text-secondary: light-dark(#5c5953, #bab8b5);
-  --text-muted: light-dark(#7c7870, #8b8986);
+  /* Warm Editorial Light + Calm Charcoal Dark surface tokens */
+  --bg-app: light-dark(#f6f5f0, #1d1c19);
+  --bg-sidebar: light-dark(#ffffff, #24221f);
+  --bg-card: light-dark(#ffffff, #282622);
+  --bg-surface: light-dark(#efede6, #211f1c);
+  --bg-surface-hover: light-dark(#e8e5dc, #33302b);
+  --bg-elevated: light-dark(#ffffff, #312e29);
+  --border-subtle: light-dark(#e6e2d8, #36332e);
+  --border-strong: light-dark(#d4cfc3, #48443d);
+  --text-primary: light-dark(#1f1e1b, #f4f2ec);
+  --text-secondary: light-dark(#59554d, #b8b4ab);
+  --text-muted: light-dark(#7d786e, #8d887e);
+  --shadow-card: light-dark(0 2px 12px rgba(31, 30, 27, 0.05), 0 4px 18px rgba(0, 0, 0, 0.24));
+  --cta-primary-bg: light-dark(#1f1e1b, #81b64c);
+  --cta-primary-text: light-dark(#ffffff, #171614);
 
   --accent-green: #81b64c;
   --accent-green-hover: #95cc5c;
@@ -69,11 +73,11 @@ body,
 }
 
 .board-stage-inner {
-  /* Phone default (< 640px): scales cleanly to Android & iOS phone widths while keeping lower panel usable */
+  /* Phone default (< 640px): scales cleanly to Android & iOS phone widths while leaving airy room for the Coach Card */
   --board-size: min(
     calc(100dvw - var(--stage-pad-x) - var(--eval-reserve)),
-    44dvh,
-    440px
+    42dvh,
+    430px
   );
 }
 
@@ -113,8 +117,79 @@ body,
   --eval-reserve: 0px;
 }
 
+/* Tall desktop adaptive Coach Strip under the board (>= 900px wide AND >= 850px tall) */
+.desktop-coach-strip {
+  display: none;
+}
+
+@media (min-width: 900px) and (min-height: 850px) {
+  .board-stage[data-coach-strip="true"] {
+    --board-chrome-y: 216px;
+  }
+
+  .board-stage[data-coach-strip="true"][data-explore="true"] {
+    --board-chrome-y: 254px;
+  }
+
+  .desktop-coach-strip {
+    display: flex;
+  }
+
+  .sidebar-coach-card {
+    display: none;
+  }
+}
+
 .font-mono-chess {
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+.font-editorial {
+  font-family: 'Newsreader', Georgia, 'Times New Roman', serif;
+  text-wrap: balance;
+}
+
+/* Smooth progressive-enhancement <details> accordion */
+.editorial-details > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.editorial-details > summary::-webkit-details-marker {
+  display: none;
+}
+.editorial-details > summary .details-chevron {
+  transition: transform 0.2s ease;
+}
+.editorial-details[open] > summary .details-chevron {
+  transform: rotate(180deg);
+}
+.editorial-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+.editorial-details:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .editorial-details::details-content {
+    transition: block-size 0.25s ease, content-visibility 0.25s ease;
+    transition-behavior: allow-discrete;
+  }
+}
+
+/* Mobile slide-up bottom sheet using native <dialog> */
+dialog.mobile-sheet-dialog:modal {
+  margin: auto 0 0 0;
+  max-width: 100vw;
+  width: 100%;
+  max-height: 82dvh;
+  height: 76dvh;
+  border-radius: 20px 20px 0 0;
+  border-bottom: 0;
+  border-left: 0;
+  border-right: 0;
+  box-shadow: 0 -16px 48px rgba(0, 0, 0, 0.45);
 }
 
 /* Native dialog scroll containment & backdrop */

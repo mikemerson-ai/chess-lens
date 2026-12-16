@@ -8,6 +8,7 @@ interface EvalGraphProps {
   currentPly: number;
   onSelectPly: (ply: number) => void;
   height?: number;
+  variant?: 'classic' | 'minimal';
 }
 
 export const EvalGraph: React.FC<EvalGraphProps> = ({
@@ -15,6 +16,7 @@ export const EvalGraph: React.FC<EvalGraphProps> = ({
   currentPly,
   onSelectPly,
   height = 72,
+  variant = 'classic',
 }) => {
   if (moves.length === 0) return null;
 
@@ -47,6 +49,69 @@ export const EvalGraph: React.FC<EvalGraphProps> = ({
     const ply = Math.round(ratio * moves.length);
     onSelectPly(ply);
   };
+
+  if (variant === 'minimal') {
+    const gradId = `eval-grad-${height}`;
+    return (
+      <div className="w-full rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          className="w-full block cursor-pointer"
+          style={{ height }}
+          onClick={handleClick}
+          role="img"
+          aria-label="Evaluation advantage graph"
+        >
+          <defs>
+            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#7d9f85" stopOpacity="0.42" />
+              <stop offset="100%" stopColor="#7d9f85" stopOpacity="0.04" />
+            </linearGradient>
+          </defs>
+          <line
+            x1="0"
+            y1={height / 2}
+            x2={width}
+            y2={height / 2}
+            stroke="var(--border-strong)"
+            strokeWidth="0.9"
+            strokeDasharray="3 3"
+            opacity="0.7"
+          />
+          <path d={whiteFillPath} fill={`url(#${gradId})`} />
+          <path
+            d={linePath}
+            fill="none"
+            stroke="#81b64c"
+            strokeWidth="1.9"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+          {currentPly > 0 && (
+            <>
+              <line
+                x1={curX}
+                y1="0"
+                x2={curX}
+                y2={height}
+                stroke="var(--text-primary)"
+                strokeWidth="1"
+                opacity="0.35"
+              />
+              <circle
+                cx={curX}
+                cy={curY}
+                r="3.2"
+                fill="#81b64c"
+                stroke="var(--bg-card)"
+                strokeWidth="1.4"
+              />
+            </>
+          )}
+        </svg>
+      </div>
+    );
+  }
 
   return (
     <div className="w-full rounded-md overflow-hidden border border-[var(--border-subtle)] bg-[#3a3835]">

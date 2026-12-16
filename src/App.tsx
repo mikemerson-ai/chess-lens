@@ -1,15 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
   ArrowUpDown,
   BarChart3,
   BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
   Copy,
   Download,
+  Lightbulb,
+  List,
   Loader2,
   Pause,
   Play,
@@ -22,6 +26,7 @@ import {
   TrendingUp,
   Trophy,
   User,
+  X,
 } from 'lucide-react';
 import type {
   AnalyzedMove,
@@ -116,10 +121,11 @@ export function App() {
   const [drillPreviewFen, setDrillPreviewFen] = useState<string | null>(null);
   const [drillLastMove, setDrillLastMove] = useState<{ from: string; to: string } | null>(null);
 
-  // Dialogs
+  // Dialogs & Mobile Sheet
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadDefaultCollection, setUploadDefaultCollection] = useState<GameCollection>('my-games');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [copiedNotice, setCopiedNotice] = useState(false);
 
   const activeMoveRowRef = useRef<HTMLDivElement | null>(null);
@@ -286,6 +292,10 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'Escape' && mobileSheetOpen) {
+        setMobileSheetOpen(false);
+        return;
+      }
       if (uploadOpen || settingsOpen || topTab !== 'analysis') return;
 
       if (e.key === 'ArrowLeft') {
@@ -318,7 +328,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentPly, explore, activeGame, goToPly, uploadOpen, settingsOpen, topTab]);
+  }, [currentPly, explore, activeGame, goToPly, uploadOpen, settingsOpen, mobileSheetOpen, topTab]);
 
   // Select a game from Library or Improvement view
   const handleSelectGame = useCallback(
@@ -329,6 +339,7 @@ export function App() {
       setTopTab('analysis');
       setSidebarMode('workspace');
       setSubTab('moves');
+      setMobileSheetOpen(false);
       setExplore(null);
       setIsPlaying(false);
       setCurrentPly(startPly);
@@ -387,6 +398,7 @@ export function App() {
     if (!activeGame) return;
     if (activeGame.review && !forceRerun) {
       setSidebarMode('scorecard');
+      setMobileSheetOpen(false);
       return;
     }
 
@@ -405,6 +417,7 @@ export function App() {
       await saveGame(updatedGame);
       setGames((prev) => prev.map((g) => (g.id === updatedGame.id ? updatedGame : g)));
       setSidebarMode('scorecard');
+      setMobileSheetOpen(false);
       setDrillIdx(0);
       setDrillSolved(new Set());
       setDrillFeedback({ status: 'idle', message: '' });
@@ -773,6 +786,43 @@ export function App() {
           isUser: activeGame?.collection === 'my-games' && activeGame?.userSide === 'black',
         };
 
+  const isMobileFullScorecard =
+    topTab === 'analysis' && sidebarMode === 'scorecard' && Boolean(activeGame?.review);
+  const isMobileWorkspace =
+    topTab === 'analysis' && sidebarMode === 'workspace' && Boolean(activeGame);
+  const showDesktopCoachStrip =
+    topTab === 'analysis' &&
+    sidebarMode === 'workspace' &&
+    Boolean(activeGame?.review) &&
+    !isDrillMode;
+
+  const stepPrevMove = () => {
+    if (explore) {
+      if (explore.index > 0) setExplore({ ...explore, index: explore.index - 1 });
+      else setExplore(null);
+    } else {
+      goToPly(currentPly - 1);
+    }
+  };
+
+  const stepNextMove = () => {
+    if (explore && explore.index < explore.fens.length - 1) {
+      setExplore({ ...explore, index: explore.index + 1 });
+    } else {
+      goToPly(currentPly + 1);
+    }
+  };
+
+  const toggleAutoPlay = () => {
+    if (!activeGame) return;
+    if (currentPly >= activeGame.plies.length) {
+      goToPly(0, true);
+      setIsPlaying(true);
+    } else {
+      setIsPlaying((p) => !p);
+    }
+  };
+
   const renderMobileBottomNav = () => (
     <nav
       aria-label="Primary navigation"
@@ -909,16 +959,67 @@ export function App() {
           {renderMobileBottomNav()}
         </div>
       ) : (
-        <div className="flex-1 min-h-0 flex flex-col min-[900px]:flex-row">
-          {/* LEFT / TOP STAGE: Eval Bar + Player Bars + Main Chessboard (hidden on mobile when browsing Library) */}
+        <div className="flex-1 min-h-0 flex flex-col min-[900px]:flex-row relative">
+          {/* LEFT / TOP STAGE: Desktop Proportional Board Stage + Mobile Decluttered Single-Focus Review */}
           <main
             data-eval={showEvalBar ? 'true' : 'false'}
             data-explore={explore ? 'true' : 'false'}
+            data-coach-strip={showDesktopCoachStrip ? 'true' : 'false'}
             className={`board-stage ${
-              topTab === 'analysis' ? 'flex' : 'hidden min-[900px]:flex'
-            } min-[900px]:flex-1 min-[900px]:h-full min-w-0 shrink-0 min-[900px]:min-h-0 items-center justify-center px-2 pt-1.5 pb-1 sm:px-4 sm:pt-3 sm:pb-2 min-[900px]:p-3.5 safe-top overflow-hidden`}
+              isMobileWorkspace ? 'flex flex-1 min-h-0' : 'hidden min-[900px]:flex'
+            } flex-col min-[900px]:flex-1 min-[900px]:h-full min-w-0 shrink-0 min-[900px]:min-h-0 items-center justify-between min-[900px]:justify-center px-3 pt-2 pb-2.5 sm:px-5 sm:pt-3 sm:pb-3 min-[900px]:p-3.5 gap-2 min-[900px]:gap-0 safe-top overflow-hidden`}
           >
-            <div className="board-stage-inner flex flex-col items-center gap-1.5 justify-center">
+            {/* Mobile Decluttered Top Bar (hidden on desktop >= 900px) */}
+            {activeGame && (
+              <div className="min-[900px]:hidden flex items-center justify-between gap-2 w-full max-w-[520px] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isDrillMode) {
+                      setSubTab('moves');
+                    } else if (activeGame.review) {
+                      setSidebarMode('scorecard');
+                    } else {
+                      setTopTab('my-games');
+                    }
+                  }}
+                  className="w-9 h-9 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:bg-[var(--bg-surface-hover)] flex items-center justify-center text-[var(--text-primary)] shadow-xs shrink-0"
+                  aria-label={
+                    isDrillMode
+                      ? 'Exit retry drill'
+                      : activeGame.review
+                        ? 'Back to Game Review summary'
+                        : 'Back to Games'
+                  }
+                >
+                  <ArrowLeft size={16} />
+                </button>
+
+                <div className="min-w-0 flex-1 text-center px-1">
+                  <div className="text-[14px] font-semibold tracking-tight truncate text-[var(--text-primary)]">
+                    {isDrillMode ? 'Retry mistakes' : currentOpeningHeader}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)] truncate">
+                    {isDrillMode && currentDrillMove
+                      ? `Mistake ${Math.min(drillIdx + 1, drillMistakes.length)} of ${drillMistakes.length}`
+                      : currentPly > 0
+                        ? `Move ${Math.ceil(currentPly / 2)} of ${Math.max(1, Math.ceil(activeGame.plies.length / 2))}`
+                        : `${activeGame.headers.white} vs ${activeGame.headers.black}`}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setMobileSheetOpen(true)}
+                  className="inline-flex items-center gap-1 px-3 h-9 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold text-[var(--text-primary)] shadow-xs shrink-0"
+                >
+                  <span>Moves</span>
+                  <ChevronDown size={13} className="text-[var(--text-muted)]" />
+                </button>
+              </div>
+            )}
+
+            <div className="board-stage-inner flex flex-col items-center gap-1.5 justify-center shrink-0">
               <div
                 className="grid items-center gap-x-1.5 sm:gap-x-2.5 min-[900px]:gap-x-3 gap-y-1 sm:gap-y-1.5"
                 style={{
@@ -935,27 +1036,27 @@ export function App() {
                 >
                   <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                     <div
-                      className={`w-6 h-6 sm:w-7 sm:h-7 rounded-[4px] flex items-center justify-center shrink-0 ${
+                      className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shrink-0 ${
                         topPlayer.isWhite
                           ? 'bg-[#e6e5e0] text-[#262421]'
                           : 'bg-[#3d3b38] text-[#e6e5e0]'
                       }`}
                     >
-                      <User size={14} />
+                      <User size={13} />
                     </div>
-                    <span className="text-xs sm:text-sm font-bold truncate">{topPlayer.name}</span>
+                    <span className="text-xs sm:text-sm font-semibold truncate">{topPlayer.name}</span>
                     {topPlayer.elo && (
                       <span className="text-[11px] sm:text-xs text-[var(--text-muted)]">
                         ({topPlayer.elo})
                       </span>
                     )}
                     {topPlayer.isUser && (
-                      <span className="px-1.5 py-0.5 rounded bg-[#81b64c]/20 text-[#81b64c] text-[10px] font-bold">
+                      <span className="px-1.5 py-0.5 rounded-full bg-[#81b64c]/20 text-[#81b64c] text-[10px] font-bold">
                         You
                       </span>
                     )}
                     {activeGame?.collection === 'study-pgns' && (
-                      <span className="px-1.5 py-0.5 rounded bg-[#5c8bb0]/20 text-[#7fb2db] text-[10px] font-bold">
+                      <span className="px-1.5 py-0.5 rounded-full bg-[#5c8bb0]/20 text-[#7fb2db] text-[10px] font-bold">
                         Study
                       </span>
                     )}
@@ -963,10 +1064,10 @@ export function App() {
 
                   <div className="flex items-center gap-1.5 shrink-0">
                     <div
-                      className={`px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-[4px] font-mono-chess font-bold text-xs sm:text-sm min-w-[62px] sm:min-w-[74px] text-center ${
+                      className={`px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full font-mono-chess font-semibold text-xs sm:text-sm min-w-[58px] sm:min-w-[70px] text-center ${
                         topPlayer.isWhite
                           ? 'bg-[#f4f3ef] text-[#262421]'
-                          : 'bg-[#21201d] text-[#d6d4d0] border border-[var(--border-subtle)]'
+                          : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border border-[var(--border-subtle)]'
                       }`}
                     >
                       {topPlayer.clock}
@@ -974,7 +1075,7 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setSettingsOpen(true)}
-                      className="p-1.5 rounded hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)]"
+                      className="p-1.5 rounded-full hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)]"
                       title="Settings"
                       aria-label="Settings"
                     >
@@ -983,12 +1084,12 @@ export function App() {
                   </div>
                 </div>
 
-                {/* Exploration Banner (when stepping custom lines) */}
+                {/* Exploration Banner (desktop only; mobile renders inside the Editorial Coach Card) */}
                 {explore && (
                   <div
                     className={`${
                       showEvalBar ? 'col-start-2' : ''
-                    } flex items-center justify-between gap-2 px-2.5 py-1 rounded-md bg-[#5c8bb0]/20 border border-[#5c8bb0]/40 text-[11px] min-w-0`}
+                    } hidden min-[900px]:flex items-center justify-between gap-2 px-2.5 py-1 rounded-md bg-[#5c8bb0]/20 border border-[#5c8bb0]/40 text-[11px] min-w-0`}
                   >
                     <div className="flex items-center gap-1.5 truncate">
                       <Sparkles size={12} className="text-[#7fb2db] shrink-0" />
@@ -1048,15 +1149,15 @@ export function App() {
                 >
                   <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                     <div
-                      className={`w-6 h-6 sm:w-7 sm:h-7 rounded-[4px] flex items-center justify-center shrink-0 ${
+                      className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shrink-0 ${
                         bottomPlayer.isWhite
                           ? 'bg-[#e6e5e0] text-[#262421]'
                           : 'bg-[#3d3b38] text-[#e6e5e0]'
                       }`}
                     >
-                      <User size={14} />
+                      <User size={13} />
                     </div>
-                    <span className="text-xs sm:text-sm font-bold truncate">
+                    <span className="text-xs sm:text-sm font-semibold truncate">
                       {bottomPlayer.name}
                     </span>
                     {bottomPlayer.elo && (
@@ -1065,108 +1166,511 @@ export function App() {
                       </span>
                     )}
                     {bottomPlayer.isUser && (
-                      <span className="px-1.5 py-0.5 rounded bg-[#81b64c]/20 text-[#81b64c] text-[10px] font-bold">
+                      <span className="px-1.5 py-0.5 rounded-full bg-[#81b64c]/20 text-[#81b64c] text-[10px] font-bold">
                         You
                       </span>
                     )}
                   </div>
 
                   <div
-                    className={`px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-[4px] font-mono-chess font-bold text-xs sm:text-sm min-w-[62px] sm:min-w-[74px] text-center ${
+                    className={`px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full font-mono-chess font-semibold text-xs sm:text-sm min-w-[58px] sm:min-w-[70px] text-center ${
                       bottomPlayer.isWhite
                         ? 'bg-[#f4f3ef] text-[#262421]'
-                        : 'bg-[#21201d] text-[#d6d4d0] border border-[var(--border-subtle)]'
+                        : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border border-[var(--border-subtle)]'
                     }`}
                   >
                     {bottomPlayer.clock}
                   </div>
                 </div>
-              </div>
 
-              {/* Mobile & iPad Portrait Inline Playback Bar right under the board */}
-              {activeGame && (
-                <div className="min-[900px]:hidden grid grid-cols-6 gap-1 w-full pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => goToPly(0, true)}
-                    disabled={currentPly === 0 && !explore}
-                    className="h-10 sm:h-11 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
-                    aria-label="Start position"
+                {/* Tall Desktop Adaptive Horizontal Coach Strip under the board (>= 900px wide & >= 850px tall) */}
+                {showDesktopCoachStrip && (
+                  <div
+                    className={`desktop-coach-strip ${
+                      showEvalBar ? 'col-start-2' : ''
+                    } mt-1 h-[96px] rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] shadow-[var(--shadow-card)] px-3.5 py-2.5 flex-col justify-center gap-1 min-w-0`}
                   >
-                    <ChevronsLeft size={17} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (explore) {
-                        if (explore.index > 0) setExplore({ ...explore, index: explore.index - 1 });
-                        else setExplore(null);
-                      } else {
-                        goToPly(currentPly - 1);
-                      }
-                    }}
-                    disabled={currentPly === 0 && !explore}
-                    className="h-10 sm:h-11 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
-                    aria-label="Previous move"
-                  >
-                    <ChevronLeft size={18} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (currentPly >= activeGame.plies.length) {
-                        goToPly(0, true);
-                        setIsPlaying(true);
-                      } else {
-                        setIsPlaying((p) => !p);
-                      }
-                    }}
-                    className="h-10 sm:h-11 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] flex items-center justify-center"
-                    aria-label={isPlaying ? 'Pause' : 'Play'}
-                  >
-                    {isPlaying ? <Pause size={16} /> : <Play size={16} />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (explore && explore.index < explore.fens.length - 1) {
-                        setExplore({ ...explore, index: explore.index + 1 });
-                      } else {
-                        goToPly(currentPly + 1);
-                      }
-                    }}
-                    disabled={!explore && currentPly >= activeGame.plies.length}
-                    className="h-10 sm:h-11 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
-                    aria-label="Next move"
-                  >
-                    <ChevronRight size={18} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => goToPly(activeGame.plies.length, true)}
-                    disabled={!explore && currentPly >= activeGame.plies.length}
-                    className="h-10 sm:h-11 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center"
-                    aria-label="End position"
-                  >
-                    <ChevronsRight size={17} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setBoardOrientation((o) => (o === 'white' ? 'black' : 'white'))
-                    }
-                    className="h-10 sm:h-11 rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] flex items-center justify-center text-[var(--text-secondary)]"
-                    aria-label="Flip board"
-                  >
-                    <ArrowUpDown size={15} />
-                  </button>
-                </div>
-              )}
+                    {explore ? (
+                      <div className="flex items-center justify-between gap-3 min-w-0">
+                        <div className="min-w-0 flex-1 flex items-center gap-2.5">
+                          <span className="w-7 h-7 rounded-full bg-[#5c8bb0]/20 text-[#7fb2db] flex items-center justify-center shrink-0">
+                            <Sparkles size={14} />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11px] font-semibold text-[#7fb2db]">
+                              Exploring variation
+                            </div>
+                            <div className="font-mono-chess text-xs text-[var(--text-primary)] truncate">
+                              {explore.sans.slice(0, explore.index).join(' ') || 'Play a move on the board'}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setExplore(null)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold shrink-0 cursor-pointer transition"
+                        >
+                          <RotateCcw size={12} />
+                          Back to game
+                        </button>
+                      </div>
+                    ) : activeAnalyzedMove ? (
+                      <>
+                        <div className="flex items-center justify-between gap-2 min-w-0">
+                          <div className="min-w-0 flex-1 flex items-center gap-2">
+                            <ClassificationBadge
+                              classification={activeAnalyzedMove.classification}
+                              size="sm"
+                            />
+                            <div className="font-editorial text-[16px] leading-tight font-semibold text-[var(--text-primary)] truncate">
+                              {activeAnalyzedMove.coachHeadline}
+                            </div>
+                          </div>
+
+                          <div className="shrink-0 flex items-center gap-1.5">
+                            <span className="font-mono-chess text-[11px] font-bold px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                              {formatEvalLabel(
+                                activeAnalyzedMove.evalAfterCp,
+                                activeAnalyzedMove.evalAfterMate,
+                              )}
+                            </span>
+                            {activeAnalyzedMove.bestMoveSan &&
+                              activeAnalyzedMove.bestMoveUci !== activeAnalyzedMove.uci && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    previewVariationFromFen(
+                                      currentPly,
+                                      activeAnalyzedMove.fenBefore,
+                                      activeAnalyzedMove.topLines[0]?.pvUci || [
+                                        activeAnalyzedMove.bestMoveUci,
+                                      ],
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#81b64c]/18 text-[#81b64c] border border-[#81b64c]/35 text-[11px] font-bold hover:bg-[#81b64c]/28 transition cursor-pointer"
+                                >
+                                  <Star size={10} fill="currentColor" />
+                                  Best: {activeAnalyzedMove.bestMoveSan}
+                                </button>
+                              )}
+                            {activeAnalyzedMove.isTurningPoint && (
+                              <button
+                                type="button"
+                                onClick={() => setSubTab('turning-points')}
+                                className="p-1 rounded-full bg-[#5c8bb0]/15 text-[#7fb2db] hover:bg-[#5c8bb0]/25 transition cursor-pointer"
+                                title="View Turning Point Diagram"
+                                aria-label="View Turning Point Diagram"
+                              >
+                                <Target size={13} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <p className="text-[12px] leading-snug text-[var(--text-secondary)] m-0 line-clamp-3">
+                          {activeAnalyzedMove.commentary}
+                        </p>
+                      </>
+                    ) : (
+                      <div className="flex items-center justify-between gap-3 min-w-0">
+                        <p className="font-editorial text-[15px] text-[var(--text-secondary)] m-0 truncate">
+                          Use ← / → arrow keys or click any move to step through coaching insights.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setSidebarMode('scorecard')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#81b64c]/18 text-[#81b64c] border border-[#81b64c]/35 text-xs font-bold hover:bg-[#81b64c]/28 transition shrink-0 cursor-pointer"
+                        >
+                          <BarChart3 size={12} />
+                          View Summary
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
+
+            {/* Mobile Editorial Coach Commentary Card (Concept B — hidden on desktop >= 900px) */}
+            {activeGame && (
+              <div className="min-[900px]:hidden w-full max-w-[520px] flex-1 min-h-[112px] max-h-[216px] rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] shadow-[var(--shadow-card)] px-4 py-3 flex flex-col justify-between overflow-y-auto">
+                {reviewing ? (
+                  <div className="my-auto flex flex-col gap-2">
+                    <div className="flex items-center justify-between text-xs font-semibold">
+                      <span className="inline-flex items-center gap-1.5 truncate">
+                        <Loader2 size={14} className="animate-spin text-[#81b64c]" />
+                        {reviewProgress.stage}
+                      </span>
+                      <span className="font-mono-chess text-[#81b64c]">
+                        {reviewProgress.percent}%
+                      </span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-[var(--bg-surface)] overflow-hidden">
+                      <div
+                        className="h-full bg-[#81b64c] transition-all duration-200"
+                        style={{ width: `${reviewProgress.percent}%` }}
+                      />
+                    </div>
+                  </div>
+                ) : isDrillMode && currentDrillMove ? (
+                  <>
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center gap-2">
+                        <ClassificationBadge
+                          classification={currentDrillMove.classification}
+                          size="sm"
+                        />
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                          Move {currentDrillMove.moveNumber}
+                          {currentDrillMove.color === 'black' ? '...' : '.'} {currentDrillMove.san}
+                        </span>
+                      </div>
+                      <p className="font-editorial text-[16px] leading-[1.35] text-[var(--text-primary)] m-0">
+                        {drillFeedback.status === 'idle'
+                          ? `You played ${currentDrillMove.san} here. Play a stronger move for ${currentDrillMove.color === 'white' ? 'White' : 'Black'} on the board.`
+                          : drillFeedback.message}
+                      </p>
+                    </div>
+
+                    <div className="pt-2 mt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5">
+                        {drillFeedback.status !== 'solved' && drillFeedback.status !== 'revealed' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setDrillHint(true)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-primary)]"
+                            >
+                              <Lightbulb size={11} className="text-[#f0c15c]" />
+                              Hint
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const applied = applyUciMove(
+                                  currentDrillMove.fenBefore,
+                                  currentDrillMove.bestMoveUci,
+                                );
+                                if (applied) {
+                                  setDrillPreviewFen(applied.fen);
+                                  setDrillLastMove({ from: applied.from, to: applied.to });
+                                }
+                                setDrillHint(false);
+                                setDrillFeedback({
+                                  status: 'revealed',
+                                  message: `${currentDrillMove.bestMoveSan} was Stockfish's best move. ${currentDrillMove.commentary}`,
+                                });
+                              }}
+                              className="px-2.5 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-secondary)]"
+                            >
+                              Show best
+                            </button>
+                          </>
+                        ) : (
+                          drillIdx < drillMistakes.length - 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDrillIdx((i) => Math.min(drillMistakes.length - 1, i + 1));
+                                setDrillFeedback({ status: 'idle', message: '' });
+                                setDrillHint(false);
+                                setDrillPreviewFen(null);
+                                setDrillLastMove(null);
+                              }}
+                              className="px-3 py-1 rounded-full bg-[#81b64c]/20 text-[#81b64c] border border-[#81b64c]/40 text-[11px] font-bold"
+                            >
+                              Next mistake →
+                            </button>
+                          )
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('moves')}
+                        className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      >
+                        Exit drill
+                      </button>
+                    </div>
+                  </>
+                ) : explore ? (
+                  <>
+                    <div className="flex flex-col gap-1">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#7fb2db]">
+                        <Sparkles size={12} />
+                        Exploring variation
+                      </span>
+                      <p className="font-editorial text-[16px] leading-[1.35] text-[var(--text-primary)] m-0">
+                        {explore.sans.slice(0, explore.index).join(' ') || 'Tap a piece to try a different move.'}
+                      </p>
+                    </div>
+                    <div className="pt-2 mt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setLiveAnalysisOn((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
+                          liveAnalysisOn
+                            ? 'border-[#81b64c]/50 bg-[#81b64c]/15 text-[#81b64c]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {liveAnalyzing && <Loader2 size={11} className="animate-spin" />}
+                        <span>
+                          {liveAnalysisOn && liveEval?.lines[0]
+                            ? `Engine ${formatEvalLabel(liveEval.lines[0].cp, liveEval.lines[0].mate)}`
+                            : 'Live Engine'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExplore(null)}
+                        className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--text-primary)]"
+                      >
+                        <RotateCcw size={11} />
+                        Back to game
+                      </button>
+                    </div>
+                  </>
+                ) : activeAnalyzedMove ? (
+                  <>
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <ClassificationBadge
+                            classification={activeAnalyzedMove.classification}
+                            size="sm"
+                          />
+                          <span className="font-editorial text-[17px] leading-[1.2] font-semibold text-[var(--text-primary)] truncate">
+                            {activeAnalyzedMove.coachHeadline}
+                          </span>
+                        </div>
+                        <span className="font-mono-chess text-[11px] font-bold px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] shrink-0">
+                          {formatEvalLabel(
+                            activeAnalyzedMove.evalAfterCp,
+                            activeAnalyzedMove.evalAfterMate,
+                          )}
+                        </span>
+                      </div>
+                      <p className="text-[13px] leading-relaxed text-[var(--text-secondary)] m-0">
+                        {activeAnalyzedMove.commentary}
+                      </p>
+                    </div>
+
+                    <div className="pt-2 mt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-1.5 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {activeAnalyzedMove.bestMoveSan &&
+                          activeAnalyzedMove.bestMoveUci !== activeAnalyzedMove.uci && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                previewVariationFromFen(
+                                  currentPly,
+                                  activeAnalyzedMove.fenBefore,
+                                  activeAnalyzedMove.topLines[0]?.pvUci || [
+                                    activeAnalyzedMove.bestMoveUci,
+                                  ],
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#81b64c]/18 text-[#81b64c] border border-[#81b64c]/35 text-[11px] font-bold"
+                            >
+                              <Star size={10} fill="currentColor" />
+                              Show best: {activeAnalyzedMove.bestMoveSan}
+                            </button>
+                          )}
+                        {activeAnalyzedMove.topLines[1]?.pvSan[0] && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              previewVariationFromFen(
+                                currentPly,
+                                activeAnalyzedMove.fenBefore,
+                                activeAnalyzedMove.topLines[1].pvUci,
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-secondary)]"
+                          >
+                            Alt: {activeAnalyzedMove.topLines[1].pvSan.slice(0, 2).join(' ')}
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setLiveAnalysisOn((v) => !v)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
+                          liveAnalysisOn
+                            ? 'border-[#81b64c]/50 bg-[#81b64c]/15 text-[#81b64c]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {liveAnalyzing && <Loader2 size={10} className="animate-spin" />}
+                        <span>Engine</span>
+                      </button>
+                    </div>
+                  </>
+                ) : activeGame.review ? (
+                  <>
+                    <p className="font-editorial text-[17px] leading-[1.35] text-[var(--text-primary)] m-0">
+                      Game reviewed. Tap Next to step through coaching insights, or tap any piece to explore lines.
+                    </p>
+                    <div className="pt-2 mt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSidebarMode('scorecard')}
+                          className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#81b64c]/18 text-[#81b64c] border border-[#81b64c]/35 text-[11px] font-bold"
+                        >
+                          <BarChart3 size={11} />
+                          View Summary
+                        </button>
+                        {drillMistakes.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSubTab('retry')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-secondary)]"
+                          >
+                            <RotateCcw size={11} />
+                            Retry ({drillMistakes.length})
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setLiveAnalysisOn((v) => !v)}
+                        className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
+                          liveAnalysisOn
+                            ? 'border-[#81b64c]/50 bg-[#81b64c]/15 text-[#81b64c]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        Engine
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="font-editorial text-[17px] leading-[1.35] text-[var(--text-primary)] m-0">
+                      Run Stockfish 19 Lite for move-by-move coaching, accuracy, and key turning points.
+                    </p>
+                    <div className="pt-2 mt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleRunGameReview(false)}
+                        style={{
+                          backgroundColor: 'var(--cta-primary-bg)',
+                          color: 'var(--cta-primary-text)',
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold shadow-xs cursor-pointer"
+                      >
+                        <Star size={12} fill="currentColor" />
+                        <span>Game Review</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLiveAnalysisOn((v) => !v)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
+                          liveAnalysisOn
+                            ? 'border-[#81b64c]/50 bg-[#81b64c]/15 text-[#81b64c]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {liveAnalyzing && <Loader2 size={10} className="animate-spin" />}
+                        <span>Live Engine</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Mobile Clean Pill Action Row (Concept B — hidden on desktop >= 900px) */}
+            {activeGame && (
+              <div className="min-[900px]:hidden grid grid-cols-[1fr_1fr_auto_auto_1.2fr] gap-2 w-full max-w-[520px] shrink-0">
+                <button
+                  type="button"
+                  onClick={stepPrevMove}
+                  disabled={currentPly === 0 && !explore}
+                  className="h-11 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center shadow-xs transition"
+                  aria-label="Previous move"
+                >
+                  <ChevronLeft size={19} />
+                </button>
+                <button
+                  type="button"
+                  onClick={stepNextMove}
+                  disabled={!explore && currentPly >= activeGame.plies.length}
+                  className="h-11 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center shadow-xs transition"
+                  aria-label="Next move"
+                >
+                  <ChevronRight size={19} />
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleAutoPlay}
+                  className="w-11 h-11 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] flex items-center justify-center shadow-xs transition"
+                  aria-label={isPlaying ? 'Pause' : 'Play'}
+                >
+                  {isPlaying ? <Pause size={16} /> : <Play size={16} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setBoardOrientation((o) => (o === 'white' ? 'black' : 'white'))
+                  }
+                  className="w-11 h-11 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] flex items-center justify-center text-[var(--text-secondary)] shadow-xs transition"
+                  aria-label="Flip board"
+                >
+                  <ArrowUpDown size={15} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileSheetOpen(true)}
+                  className="h-11 px-3 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] flex items-center justify-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] shadow-xs transition"
+                >
+                  <List size={15} />
+                  <span>Moves</span>
+                </button>
+              </div>
+            )}
           </main>
 
-          {/* RIGHT / LOWER PANEL (Desktop Sidebar + Mobile Scrollable Sheet) */}
-          <aside className="flex-1 min-[900px]:flex-none w-full min-[900px]:w-[400px] lg:w-[420px] xl:w-[445px] shrink-0 bg-[var(--bg-sidebar)] border-t min-[900px]:border-t-0 min-[900px]:border-l border-[var(--border-subtle)] flex flex-col min-h-0 min-[900px]:h-full">
+          {/* Mobile Slide-Up Sheet Backdrop Scrim */}
+          {mobileSheetOpen && isMobileWorkspace && (
+            <div
+              className="min-[900px]:hidden fixed inset-0 z-40 bg-black/55 backdrop-blur-[2px]"
+              onClick={() => setMobileSheetOpen(false)}
+              aria-hidden="true"
+            />
+          )}
+
+          {/* RIGHT PANEL (Desktop Sidebar | Mobile Full-Screen Scorecard/Library | Mobile Slide-Up Moves Sheet) */}
+          <aside
+            className={`${
+              isMobileWorkspace
+                ? mobileSheetOpen
+                  ? 'fixed inset-x-0 bottom-0 z-50 h-[78dvh] rounded-t-[20px] shadow-2xl border-t border-[var(--border-strong)] flex'
+                  : 'hidden min-[900px]:flex'
+                : 'flex flex-1'
+            } min-[900px]:static min-[900px]:inset-auto min-[900px]:z-auto min-[900px]:flex-none w-full min-[900px]:w-[400px] lg:w-[420px] xl:w-[445px] shrink-0 bg-[var(--bg-sidebar)] min-[900px]:rounded-none min-[900px]:shadow-none min-[900px]:border-t-0 min-[900px]:border-l border-[var(--border-subtle)] flex-col min-h-0 min-[900px]:h-full overflow-hidden`}
+          >
+            {/* Mobile Slide-Up Sheet Handle & Header */}
+            {mobileSheetOpen && isMobileWorkspace && (
+              <div className="min-[900px]:hidden flex flex-col items-center pt-2 pb-1 px-4 border-b border-[var(--border-subtle)] shrink-0">
+                <div className="w-10 h-1 rounded-full bg-[var(--border-strong)] mb-1.5" />
+                <div className="flex items-center justify-between w-full">
+                  <span className="text-xs font-bold text-[var(--text-primary)]">
+                    Moves &amp; Analysis
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMobileSheetOpen(false)}
+                    className="p-1.5 rounded-full hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)]"
+                    aria-label="Close panel"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+            )}
             {/* Desktop Top Icon Navigation Bar (hidden on mobile — moved to thumb-friendly bottom nav) */}
             <nav className="hidden min-[900px]:grid grid-cols-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0">
               <button
@@ -1265,29 +1769,48 @@ export function App() {
                 </button>
               </div>
             ) : sidebarMode === 'scorecard' && activeGame.review ? (
-              /* SCREENSHOT 2: GAME REVIEW SCORECARD */
+              /* EDITORIAL GAME REVIEW SUMMARY */
               <GameScorecard
+                key={activeGame.id}
                 game={activeGame}
                 currentPly={currentPly}
+                orientation={boardOrientation}
+                boardTheme={profile.boardTheme}
+                drillCount={drillMistakes.length}
                 onSelectPly={(ply) => goToPly(ply)}
                 onStartReview={() => {
                   setSidebarMode('workspace');
                   setSubTab('moves');
+                  setMobileSheetOpen(false);
                   if (currentPly === 0 && activeGame.plies.length > 0) {
                     goToPly(1, true);
                   }
                 }}
+                onRetryMistakes={() => {
+                  setSidebarMode('workspace');
+                  setSubTab('retry');
+                  setMobileSheetOpen(false);
+                  setDrillFeedback({ status: 'idle', message: '' });
+                  setDrillHint(false);
+                  setDrillPreviewFen(null);
+                  setDrillLastMove(null);
+                }}
                 onJumpToClassification={(side, cls) => {
+                  const targets = Array.isArray(cls) ? cls : [cls];
                   const found = activeGame.review?.moves.find(
-                    (m) => m.color === side && m.classification === cls,
+                    (m) => m.color === side && targets.includes(m.classification),
                   );
                   if (found) {
                     setSidebarMode('workspace');
                     setSubTab('moves');
+                    setMobileSheetOpen(false);
                     goToPly(found.ply);
                   }
                 }}
-                onBackToMoves={() => setSidebarMode('workspace')}
+                onBackToMoves={() => {
+                  setSidebarMode('workspace');
+                  setMobileSheetOpen(false);
+                }}
               />
             ) : (
               /* SCREENSHOT 1 & 3: WORKSPACE (Moves + Commentary / Turning Points / Retry Mistakes / Openings / Info) */
@@ -1378,9 +1901,10 @@ export function App() {
                           <button
                             key={line.multipv}
                             type="button"
-                            onClick={() =>
-                              previewVariationFromFen(currentPly, displayedFen, line.pvUci)
-                            }
+                            onClick={() => {
+                              previewVariationFromFen(currentPly, displayedFen, line.pvUci);
+                              setMobileSheetOpen(false);
+                            }}
                             className="w-full flex items-center gap-2 text-left text-[11px] hover:bg-[var(--bg-surface-hover)] rounded px-1.5 py-0.5 transition"
                           >
                             <span
@@ -1400,16 +1924,16 @@ export function App() {
                       </div>
                     )}
 
-                    {/* Inline Coach Commentary Card (when reviewed & a move is selected) */}
+                    {/* Inline Coach Commentary Card (shown in sidebar on shorter desktop screens; hidden on tall screens where it docks under the board) */}
                     {activeAnalyzedMove && !explore && (
-                      <div className="px-3.5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col gap-1.5 shrink-0">
+                      <div className="sidebar-coach-card px-3.5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col gap-1.5 shrink-0">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
                             <ClassificationBadge
                               classification={activeAnalyzedMove.classification}
                               size="md"
                             />
-                            <span className="text-xs font-extrabold truncate">
+                            <span className="font-editorial text-[15px] leading-tight font-semibold truncate">
                               {activeAnalyzedMove.coachHeadline}
                             </span>
                           </div>
@@ -1431,15 +1955,16 @@ export function App() {
                             activeAnalyzedMove.bestMoveUci !== activeAnalyzedMove.uci && (
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
                                   previewVariationFromFen(
                                     currentPly,
                                     activeAnalyzedMove.fenBefore,
                                     activeAnalyzedMove.topLines[0]?.pvUci || [
                                       activeAnalyzedMove.bestMoveUci,
                                     ],
-                                  )
-                                }
+                                  );
+                                  setMobileSheetOpen(false);
+                                }}
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#81b64c]/20 text-[#9ad162] border border-[#81b64c]/40 text-[10px] font-bold hover:bg-[#81b64c]/30 transition"
                               >
                                 <Star size={10} fill="currentColor" />
@@ -1449,13 +1974,14 @@ export function App() {
                           {activeAnalyzedMove.topLines[1]?.pvSan[0] && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
                                 previewVariationFromFen(
                                   currentPly,
                                   activeAnalyzedMove.fenBefore,
                                   activeAnalyzedMove.topLines[1].pvUci,
-                                )
-                              }
+                                );
+                                setMobileSheetOpen(false);
+                              }}
                               className="px-2 py-0.5 rounded bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             >
                               Alt: {activeAnalyzedMove.topLines[1].pvSan.slice(0, 3).join(' ')}
@@ -1514,7 +2040,10 @@ export function App() {
                               {row.white ? (
                                 <button
                                   type="button"
-                                  onClick={() => goToPly(row.white!.ply)}
+                                  onClick={() => {
+                                    goToPly(row.white!.ply);
+                                    setMobileSheetOpen(false);
+                                  }}
                                   className={`flex items-center gap-1.5 px-1.5 py-0.5 rounded text-left font-semibold transition ${
                                     wActive
                                       ? 'bg-[#81b64c]/30 text-[var(--text-primary)] ring-1 ring-[#81b64c]/60'
@@ -1537,7 +2066,10 @@ export function App() {
                               {row.black ? (
                                 <button
                                   type="button"
-                                  onClick={() => goToPly(row.black!.ply)}
+                                  onClick={() => {
+                                    goToPly(row.black!.ply);
+                                    setMobileSheetOpen(false);
+                                  }}
                                   className={`flex items-center gap-1.5 px-1.5 py-0.5 rounded text-left font-semibold transition ${
                                     bActive
                                       ? 'bg-[#81b64c]/30 text-[var(--text-primary)] ring-1 ring-[#81b64c]/60'
@@ -1759,6 +2291,7 @@ export function App() {
                                 boardTheme={profile.boardTheme}
                                 onOpenOnBoard={(ply, lineUci) => {
                                   setSubTab('moves');
+                                  setMobileSheetOpen(false);
                                   if (lineUci && lineUci.length > 0 && mv.classification !== 'great' && mv.classification !== 'brilliant') {
                                     previewVariationFromFen(ply, mv.fenBefore, lineUci);
                                   } else {
@@ -1805,6 +2338,7 @@ export function App() {
                           setDrillHint(false);
                           setDrillPreviewFen(null);
                           setDrillLastMove(null);
+                          setMobileSheetOpen(false);
                         }}
                         onRequestHint={() => setDrillHint(true)}
                         onRevealAnswer={() => {
@@ -1846,10 +2380,12 @@ export function App() {
                       enableLichessExplorer={profile.enableLichessExplorer}
                       onPlayBookMove={(uci) => {
                         setSubTab('moves');
+                        setMobileSheetOpen(false);
                         handleBoardMove(uci);
                       }}
                       onJumpToPly={(ply) => {
                         setSubTab('moves');
+                        setMobileSheetOpen(false);
                         goToPly(ply);
                       }}
                     />
@@ -2102,7 +2638,7 @@ export function App() {
               </div>
             )}
           </aside>
-          {renderMobileBottomNav()}
+          {!isMobileFullScorecard && renderMobileBottomNav()}
         </div>
       )}
 

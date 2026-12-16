@@ -230,7 +230,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   return (
     <div
       ref={boardRef}
-      className={`@container relative select-none aspect-square w-full overflow-hidden rounded-[4px] shadow-md ${
+      className={`@container relative select-none aspect-square w-full overflow-hidden rounded-[10px] shadow-md ${
         interactive ? 'touch-none' : ''
       } ${className}`}
       onContextMenu={(e) => e.preventDefault()}

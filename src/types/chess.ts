@@ -182,7 +182,7 @@ export interface UserProfile {
   defaultDepth: AnalysisDepthPreset;
   enableLichessExplorer: boolean;
   soundEnabled: boolean;
-  boardTheme: 'classic-green' | 'walnut' | 'slate';
+  boardTheme: 'classic-green' | 'sage-paper' | 'walnut' | 'slate';
 }
 
 export interface ThemePatternStat {
