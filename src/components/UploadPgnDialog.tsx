@@ -105,9 +105,9 @@ export const UploadPgnDialog: React.FC<UploadPgnDialogProps> = ({
       }}
       onPointerUp={handlePointerUp}
     >
-      <div className="flex flex-col">
+      <div className="flex flex-col max-h-[90dvh] min-h-0">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 min-[900px]:px-6 py-4 min-[900px]:py-5 border-b border-[var(--border-subtle)]">
+        <div className="flex items-center justify-between px-5 min-[900px]:px-6 py-3.5 min-[900px]:py-5 border-b border-[var(--border-subtle)] shrink-0">
           <div className="flex items-center gap-2.5">
             <Upload size={19} className="text-[#81b64c]" />
             <h1 id={titleId} className="text-base min-[900px]:text-lg font-extrabold m-0">
@@ -125,7 +125,7 @@ export const UploadPgnDialog: React.FC<UploadPgnDialogProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-5 min-[900px]:p-6 flex flex-col gap-4 min-[900px]:gap-5">
+        <div className="p-4 sm:p-5 min-[900px]:p-6 flex flex-col gap-4 min-[900px]:gap-5 flex-1 min-h-0 overflow-y-auto overscroll-contain">
           {/* Collection Toggle */}
           <div className="grid grid-cols-2 gap-3">
             <button
@@ -234,31 +234,31 @@ export const UploadPgnDialog: React.FC<UploadPgnDialogProps> = ({
               {error}
             </div>
           )}
+        </div>
 
-          {/* Footer Buttons */}
-          <div className="flex items-center justify-between pt-1">
-            <span className="text-xs min-[900px]:text-sm text-[var(--text-muted)]">
-              {previewCount > 0
-                ? `${previewCount} valid game${previewCount > 1 ? 's' : ''} detected`
-                : 'Ready for PGN input'}
-            </span>
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 min-[900px]:py-2.5 rounded-lg text-xs min-[900px]:text-sm font-semibold border border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleImportSubmit}
-                disabled={!pgnText.trim()}
-                className="btn-review-green px-5 py-2 min-[900px]:py-2.5 rounded-lg text-xs min-[900px]:text-sm cursor-pointer"
-              >
-                Load {previewCount > 1 ? `${previewCount} Games` : 'Game'}
-              </button>
-            </div>
+        {/* Footer Buttons */}
+        <div className="flex items-center justify-between gap-2 px-5 min-[900px]:px-6 py-3.5 min-[900px]:py-4 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] shrink-0 safe-bottom">
+          <span className="text-xs min-[900px]:text-sm text-[var(--text-muted)]">
+            {previewCount > 0
+              ? `${previewCount} valid game${previewCount > 1 ? 's' : ''} detected`
+              : 'Ready for PGN input'}
+          </span>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 min-[900px]:py-2.5 rounded-lg text-xs min-[900px]:text-sm font-semibold border border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleImportSubmit}
+              disabled={!pgnText.trim()}
+              className="btn-review-green px-5 py-2 min-[900px]:py-2.5 rounded-lg text-xs min-[900px]:text-sm cursor-pointer"
+            >
+              Load {previewCount > 1 ? `${previewCount} Games` : 'Game'}
+            </button>
           </div>
         </div>
       </div>
