@@ -39,19 +39,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   return (
     <div className="flex flex-col h-full min-h-0">
       {/* Header */}
-      <div className="p-3.5 border-b border-[var(--border-subtle)] flex flex-col gap-2.5 safe-top">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
+      <div className="p-3.5 min-[900px]:p-5 border-b border-[var(--border-subtle)] flex flex-col gap-2.5 min-[900px]:gap-3.5 safe-top">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
             {isMyGames ? (
-              <Trophy size={16} className="text-[#81b64c]" />
+              <Trophy size={18} className="text-[#81b64c] shrink-0" />
             ) : (
-              <BookOpen size={16} className="text-[#7fb2db]" />
+              <BookOpen size={18} className="text-[#7fb2db] shrink-0" />
             )}
             <div>
-              <h2 className="text-sm font-extrabold m-0">
+              <h2 className="text-sm min-[900px]:text-base font-extrabold m-0">
                 {isMyGames ? 'My Games' : 'Study PGNs'}
               </h2>
-              <p className="text-[11px] text-[var(--text-muted)] m-0">
+              <p className="text-[11px] min-[900px]:text-xs text-[var(--text-muted)] m-0 mt-0.5">
                 {isMyGames
                   ? 'Reviewed games here power My Improvement'
                   : 'Master games & openings — separate from your personal stats'}
@@ -61,9 +61,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <button
             type="button"
             onClick={() => onOpenUpload(collection)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#81b64c] text-white text-xs font-bold hover:brightness-105 shrink-0"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-[900px]:px-3.5 min-[900px]:py-2 rounded-md min-[900px]:rounded-lg bg-[#81b64c] text-white text-xs min-[900px]:text-sm font-bold hover:brightness-105 shrink-0 cursor-pointer"
           >
-            <Upload size={13} />
+            <Upload size={14} />
             Upload PGN
           </button>
         </div>
@@ -71,24 +71,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         {/* Search */}
         <div className="relative">
           <Search
-            size={14}
-            className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+            size={15}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
           />
           <input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search player, opening, or event..."
-            className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#81b64c]"
+            className="w-full rounded-md min-[900px]:rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-9 pr-3 py-1.5 min-[900px]:py-2 text-xs min-[900px]:text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#81b64c]"
           />
         </div>
       </div>
 
       {/* Game List */}
-      <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2">
+      <div className="flex-1 overflow-y-auto p-3 min-[900px]:p-4 flex flex-col gap-2 min-[900px]:gap-2.5">
         {filtered.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[var(--border-strong)] p-6 text-center flex flex-col items-center gap-2.5">
-            <p className="text-xs text-[var(--text-muted)] m-0">
+          <div className="rounded-lg min-[900px]:rounded-xl border border-dashed border-[var(--border-strong)] p-6 min-[900px]:p-8 text-center flex flex-col items-center gap-3">
+            <p className="text-xs min-[900px]:text-sm text-[var(--text-muted)] m-0 text-prose">
               {query
                 ? 'No games match your search.'
                 : isMyGames
@@ -99,7 +99,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenUpload(collection)}
-                className="btn-review-green px-4 py-2 rounded-lg text-xs cursor-pointer"
+                className="btn-review-green px-4 py-2 min-[900px]:px-5 min-[900px]:py-2.5 rounded-lg text-xs min-[900px]:text-sm cursor-pointer"
               >
                 Upload PGN
               </button>
@@ -120,16 +120,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <div
                 key={game.id}
                 onClick={() => onSelectGame(game)}
-                className={`group rounded-lg border p-3 cursor-pointer transition flex flex-col gap-1.5 ${
+                className={`group rounded-lg min-[900px]:rounded-xl border p-3 min-[900px]:p-4 cursor-pointer transition flex flex-col gap-1.5 min-[900px]:gap-2 ${
                   active
                     ? 'border-[#81b64c] bg-[#81b64c]/12'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex flex-col gap-0.5">
-                    <div className="text-xs font-bold truncate">
-                      <span className="inline-block w-2 h-2 rounded-xs bg-[#f0efe9] border border-black/40 mr-1.5" />
+                  <div className="min-w-0 flex flex-col gap-0.5 min-[900px]:gap-1">
+                    <div className="text-xs min-[900px]:text-sm font-bold truncate">
+                      <span className="inline-block w-2.5 h-2.5 rounded-xs bg-[#f0efe9] border border-black/40 mr-2 align-middle" />
                       {game.headers.white}{' '}
                       {game.headers.whiteElo && (
                         <span className="text-[var(--text-muted)] font-normal">
@@ -137,8 +137,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="text-xs font-bold truncate">
-                      <span className="inline-block w-2 h-2 rounded-xs bg-[#262421] border border-white/30 mr-1.5" />
+                    <div className="text-xs min-[900px]:text-sm font-bold truncate">
+                      <span className="inline-block w-2.5 h-2.5 rounded-xs bg-[#262421] border border-white/30 mr-2 align-middle" />
                       {game.headers.black}{' '}
                       {game.headers.blackElo && (
                         <span className="text-[var(--text-muted)] font-normal">
@@ -149,7 +149,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="px-1.5 py-0.5 rounded bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[11px] font-mono-chess font-bold">
+                    <span className="px-2 py-0.5 rounded bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[11px] min-[900px]:text-xs font-mono-chess font-bold">
                       {game.headers.result}
                     </span>
                     <button
@@ -158,26 +158,26 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         e.stopPropagation();
                         onDeleteGame(game.id);
                       }}
-                      className="p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-[#ca3431]/20 hover:text-[#ff7769] text-[var(--text-muted)] transition"
+                      className="p-1.5 rounded opacity-0 group-hover:opacity-100 hover:bg-[#ca3431]/20 hover:text-[#ff7769] text-[var(--text-muted)] transition cursor-pointer"
                       title="Delete game"
                       aria-label="Delete game"
                     >
-                      <Trash2 size={13} />
+                      <Trash2 size={14} />
                     </button>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] pt-0.5">
-                  <span className="truncate max-w-[190px]">{opening}</span>
+                <div className="flex items-center justify-between gap-2 text-[11px] min-[900px]:text-xs text-[var(--text-muted)] pt-0.5">
+                  <span className="truncate min-w-0 flex-1">{opening}</span>
                   <div className="flex items-center gap-2 shrink-0">
                     <span>{Math.ceil(game.plies.length / 2)} moves</span>
                     {acc !== null ? (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#81b64c]/20 text-[#81b64c] font-bold font-mono-chess">
-                        <Star size={10} fill="currentColor" />
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#81b64c]/20 text-[#81b64c] font-bold font-mono-chess">
+                        <Star size={11} fill="currentColor" />
                         {acc.toFixed(1)}%
                       </span>
                     ) : (
-                      <span className="text-[10px] italic">Not reviewed</span>
+                      <span className="text-[10px] min-[900px]:text-xs italic">Not reviewed</span>
                     )}
                   </div>
                 </div>

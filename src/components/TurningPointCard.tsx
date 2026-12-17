@@ -99,28 +99,28 @@ export const TurningPointCard: React.FC<TurningPointCardProps> = ({
         : { label: 'Must-Know Variation', cls: 'bg-[#5c8bb0]/20 text-[#7fb2db] border-[#5c8bb0]/40' };
 
   return (
-    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 flex flex-col gap-2.5">
+    <div className="rounded-lg min-[900px]:rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 min-[900px]:p-4 flex flex-col gap-2.5 min-[900px]:gap-3">
       {/* Header row */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <ClassificationBadge classification={move.classification} size="sm" />
-          <span className="font-bold text-sm truncate">
+          <span className="font-bold text-sm min-[900px]:text-base truncate">
             {move.moveNumber}
             {move.color === 'white' ? '.' : '...'}{' '}
             <FigurineSan san={move.san} />
           </span>
-          <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${kindBadge.cls}`}>
+          <span className={`text-[10px] min-[900px]:text-xs font-semibold px-2 py-0.5 rounded border ${kindBadge.cls}`}>
             {kindBadge.label}
           </span>
         </div>
-        <span className="font-mono-chess text-xs text-[var(--text-muted)] shrink-0">
+        <span className="font-mono-chess text-xs min-[900px]:text-sm text-[var(--text-muted)] shrink-0">
           {formatEvalLabel(move.evalBeforeCp, move.evalBeforeMate)} →{' '}
           {formatEvalLabel(move.evalAfterCp, move.evalAfterMate)}
         </span>
       </div>
 
       {/* Interactive Mini-Diagram + Variation controls */}
-      <div className="grid grid-cols-1 min-[420px]:grid-cols-[140px_1fr] gap-3 items-start">
+      <div className="grid grid-cols-1 min-[420px]:grid-cols-[140px_1fr] min-[900px]:grid-cols-[160px_1fr] gap-3 min-[900px]:gap-4 items-start">
         <div className="flex flex-col gap-1.5 w-[176px] mx-auto min-[420px]:w-full min-[420px]:mx-0">
           <ChessBoard
             fen={currentFrame.fen}
@@ -139,42 +139,42 @@ export const TurningPointCard: React.FC<TurningPointCardProps> = ({
                 : null
             }
           />
-          <div className="flex items-center justify-between bg-[var(--bg-sidebar)] rounded px-1 py-0.5 border border-[var(--border-subtle)]">
+          <div className="flex items-center justify-between bg-[var(--bg-sidebar)] rounded px-1.5 py-0.5 border border-[var(--border-subtle)]">
             <button
               type="button"
               onClick={() => setStepIdx(0)}
               disabled={clampedStep === 0}
-              className="p-1 rounded hover:bg-[var(--bg-surface-hover)] disabled:opacity-35"
+              className="p-1 rounded hover:bg-[var(--bg-surface-hover)] disabled:opacity-35 cursor-pointer"
               title="Reset diagram"
             >
-              <RotateCcw size={12} />
+              <RotateCcw size={13} />
             </button>
             <button
               type="button"
               onClick={() => setStepIdx((s) => Math.max(0, s - 1))}
               disabled={clampedStep === 0}
-              className="p-1 rounded hover:bg-[var(--bg-surface-hover)] disabled:opacity-35"
+              className="p-1 rounded hover:bg-[var(--bg-surface-hover)] disabled:opacity-35 cursor-pointer"
               title="Previous move"
             >
-              <ChevronLeft size={14} />
+              <ChevronLeft size={15} />
             </button>
-            <span className="text-[10px] font-mono-chess text-[var(--text-muted)]">
+            <span className="text-[10px] min-[900px]:text-xs font-mono-chess text-[var(--text-muted)]">
               {clampedStep}/{Math.max(0, sequence.length - 1)}
             </span>
             <button
               type="button"
               onClick={() => setStepIdx((s) => Math.min(sequence.length - 1, s + 1))}
               disabled={clampedStep >= sequence.length - 1}
-              className="p-1 rounded hover:bg-[var(--bg-surface-hover)] disabled:opacity-35"
+              className="p-1 rounded hover:bg-[var(--bg-surface-hover)] disabled:opacity-35 cursor-pointer"
               title="Next move"
             >
-              <ChevronRight size={14} />
+              <ChevronRight size={15} />
             </button>
           </div>
         </div>
 
-        <div className="flex flex-col gap-2 min-w-0">
-          <p className="text-xs text-[var(--text-secondary)] leading-relaxed m-0">
+        <div className="flex flex-col gap-2 min-[900px]:gap-2.5 min-w-0">
+          <p className="text-xs min-[900px]:text-sm text-[var(--text-secondary)] leading-relaxed m-0 text-prose">
             {move.commentary}
           </p>
 
@@ -186,7 +186,7 @@ export const TurningPointCard: React.FC<TurningPointCardProps> = ({
                 setLineMode('best');
                 setStepIdx(1);
               }}
-              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition ${
+              className={`px-2.5 py-1 rounded text-[11px] min-[900px]:text-xs font-semibold transition cursor-pointer ${
                 lineMode === 'best'
                   ? 'bg-[#81b64c] text-white'
                   : 'bg-[var(--bg-sidebar)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
@@ -200,7 +200,7 @@ export const TurningPointCard: React.FC<TurningPointCardProps> = ({
                 setLineMode('played');
                 setStepIdx(1);
               }}
-              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition ${
+              className={`px-2.5 py-1 rounded text-[11px] min-[900px]:text-xs font-semibold transition cursor-pointer ${
                 lineMode === 'played'
                   ? 'bg-[#5c8bb0] text-white'
                   : 'bg-[var(--bg-sidebar)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
@@ -211,7 +211,7 @@ export const TurningPointCard: React.FC<TurningPointCardProps> = ({
           </div>
 
           {/* Clickable variation move pills */}
-          <div className="flex flex-wrap gap-1">
+          <div className="flex flex-wrap gap-1.5">
             {sequence.slice(1).map((frame, i) => {
               const idx = i + 1;
               const active = clampedStep === idx;
@@ -220,7 +220,7 @@ export const TurningPointCard: React.FC<TurningPointCardProps> = ({
                   key={`${frame.uci}-${idx}`}
                   type="button"
                   onClick={() => setStepIdx(idx)}
-                  className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition ${
+                  className={`px-2 py-0.5 rounded text-[11px] min-[900px]:text-xs font-semibold transition cursor-pointer ${
                     active
                       ? 'bg-[#81b64c] text-white'
                       : 'bg-[var(--bg-sidebar)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-subtle)]'
@@ -233,7 +233,7 @@ export const TurningPointCard: React.FC<TurningPointCardProps> = ({
           </div>
 
           {altLine && altLine.pvSan.length > 0 && (
-            <div className="text-[11px] text-[var(--text-muted)]">
+            <div className="text-[11px] min-[900px]:text-xs text-[var(--text-muted)]">
               Alt:{' '}
               <span className="font-medium text-[var(--text-secondary)]">
                 {altLine.pvSan.slice(0, 4).join(' ')}
@@ -245,9 +245,9 @@ export const TurningPointCard: React.FC<TurningPointCardProps> = ({
           <button
             type="button"
             onClick={() => onOpenOnBoard(move.ply, bestLine?.pvUci)}
-            className="self-start inline-flex items-center gap-1 text-[11px] font-semibold text-[#81b64c] hover:underline mt-0.5"
+            className="self-start inline-flex items-center gap-1.5 text-[11px] min-[900px]:text-xs font-semibold text-[#81b64c] hover:underline mt-0.5 cursor-pointer"
           >
-            <ExternalLink size={12} />
+            <ExternalLink size={13} />
             Explore on Main Board
           </button>
         </div>

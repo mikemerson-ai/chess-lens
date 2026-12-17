@@ -177,12 +177,62 @@ export interface ChessGameRecord {
   notes?: string;
 }
 
+export interface AiCoachConfig {
+  apiKey: string;
+  model: string;
+}
+
+export interface AiCacheEntry {
+  key: string;
+  gameId: string;
+  text: string;
+  model: string;
+  createdAt: number;
+}
+
 export interface UserProfile {
   usernames: string[]; // Case-insensitive aliases e.g. ["mikemerson"]
   defaultDepth: AnalysisDepthPreset;
   enableLichessExplorer: boolean;
   soundEnabled: boolean;
   boardTheme: 'classic-green' | 'sage-paper' | 'walnut' | 'slate';
+  aiCoach?: AiCoachConfig;
+}
+
+export interface MistakeDrillRecord {
+  /** Composite key: `${gameId}:${ply}` */
+  id: string;
+  gameId: string;
+  ply: number;
+  attempts: number;
+  solvedStreak: number;
+  lastReviewedAt: number;
+  nextDueAt: number;
+  mastered: boolean;
+}
+
+export interface CrossGameDrillItem {
+  id: string;
+  gameId: string;
+  gameTitle: string;
+  whiteName: string;
+  blackName: string;
+  whiteElo?: number;
+  blackElo?: number;
+  date: string;
+  opening: string;
+  userSide: SideColor;
+  move: AnalyzedMove;
+  prevMove?: { from: string; to: string };
+  motifLabels: string[];
+  drillRecord?: MistakeDrillRecord;
+}
+
+export interface CrossGameDrillSession {
+  title: string;
+  subtitle: string;
+  motifFilter?: MistakeMotif;
+  items: CrossGameDrillItem[];
 }
 
 export interface ThemePatternStat {
@@ -190,8 +240,48 @@ export interface ThemePatternStat {
   label: string;
   count: number;
   percentage: number;
+  totalWinProbLost: number;
+  dueCount: number;
+  masteredCount: number;
   advice: string;
   exampleLinks: { gameId: string; gameTitle: string; ply: number; san: string }[];
+}
+
+export type SkillDimensionId =
+  | 'opening'
+  | 'tactics'
+  | 'strategy'
+  | 'endgame'
+  | 'time-mgmt'
+  | 'conversion';
+
+export interface SkillDimensionStat {
+  id: SkillDimensionId;
+  label: string;
+  score: number | null; // 0..100 or null when insufficient data
+  detail: string;
+  isWeakness: boolean;
+}
+
+export type OpeningColorBucket = 'white' | 'black-e4' | 'black-d4' | 'black-other';
+
+export interface OpeningDiagnosticStat {
+  opening: string;
+  eco: string;
+  bucket: OpeningColorBucket;
+  games: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  winRate: number; // 0..100 (wins / games * 100)
+  avgAccuracy: number;
+  earlyDeviations: number;
+  earlyCollapseLosses: number;
+  jumpTarget?: {
+    gameId: string;
+    ply: number;
+    label: string;
+  };
 }
 
 export interface ImprovementSummary {
@@ -202,11 +292,18 @@ export interface ImprovementSummary {
   ratingDelta: number | null;
   blundersPerGame: number;
   mistakesPerGame: number;
+  drillStats: {
+    totalMistakes: number;
+    dueCount: number;
+    masteredCount: number;
+  };
   phaseAverages: {
     opening: number | null;
     middlegame: number | null;
     endgame: number | null;
   };
+  skillProfile: SkillDimensionStat[];
+  openingDiagnostics: OpeningDiagnosticStat[];
   timeline: {
     gameId: string;
     label: string;

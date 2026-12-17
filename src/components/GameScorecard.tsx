@@ -1,6 +1,21 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowLeft, Check, ChevronDown, Copy, Download, RotateCcw } from 'lucide-react';
-import type { ChessGameRecord, MoveClassification, SideColor, UserProfile } from '../types/chess';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  Copy,
+  Download,
+  Loader2,
+  RotateCcw,
+  Sparkles,
+} from 'lucide-react';
+import type {
+  AiCoachConfig,
+  ChessGameRecord,
+  MoveClassification,
+  SideColor,
+  UserProfile,
+} from '../types/chess';
 import { CLASSIFICATION_LIST, CLASSIFICATION_MAP, PHASE_GRADE_META } from '../utils/classificationMeta';
 import {
   buildReviewSummaryText,
@@ -10,6 +25,8 @@ import {
 import { ChessBoard } from './ChessBoard';
 import { ClassificationBadge } from './ClassificationBadge';
 import { EvalGraph } from './EvalGraph';
+import { getCachedAiText } from '../storage/db';
+import { getSummaryAiCacheKey, isAiCoachReady, summarizeGameWithCoach } from '../services/aiCoach';
 
 interface GameScorecardProps {
   game: ChessGameRecord;
@@ -17,6 +34,7 @@ interface GameScorecardProps {
   orientation: SideColor;
   boardTheme: UserProfile['boardTheme'];
   drillCount: number;
+  aiCoach?: AiCoachConfig;
   onSelectPly: (ply: number) => void;
   onStartReview: () => void;
   onRetryMistakes: () => void;
@@ -30,6 +48,7 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
   orientation,
   boardTheme,
   drillCount,
+  aiCoach,
   onSelectPly,
   onStartReview,
   onRetryMistakes,
@@ -41,6 +60,40 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
   const [focusSide, setFocusSide] = useState<SideColor>(defaultFocusSide);
   const [copied, setCopied] = useState(false);
   const [downloaded, setDownloaded] = useState(false);
+  const [coachSummary, setCoachSummary] = useState<string | null>(null);
+  const [coachLoading, setCoachLoading] = useState(false);
+  const [coachError, setCoachError] = useState<string | null>(null);
+
+  const aiEnabled = isAiCoachReady() || Boolean(aiCoach?.apiKey?.trim());
+
+  useEffect(() => {
+    let cancelled = false;
+    setCoachSummary(null);
+    setCoachError(null);
+    if (!aiEnabled) return;
+    getCachedAiText(getSummaryAiCacheKey(game.id, focusSide))
+      .then((entry) => {
+        if (!cancelled && entry?.text) setCoachSummary(entry.text);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [game.id, focusSide, aiEnabled]);
+
+  const handleGenerateCoachSummary = async (forceRefresh = false) => {
+    if (!aiEnabled) return;
+    setCoachLoading(true);
+    setCoachError(null);
+    try {
+      const text = await summarizeGameWithCoach(game, focusSide, aiCoach, forceRefresh);
+      setCoachSummary(text);
+    } catch (err: any) {
+      setCoachError(err?.message || 'Could not generate coach summary.');
+    } finally {
+      setCoachLoading(false);
+    }
+  };
 
   // Sync focus side when switching games
   const hasExplicitUserSide =
@@ -191,23 +244,25 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
       </header>
 
       {/* Scrollable Summary Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-5 pt-1 flex flex-col gap-4 max-w-[520px] w-full mx-auto">
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 min-[900px]:px-6 pb-5 pt-1 min-[900px]:pt-2 flex flex-col gap-4 min-[900px]:gap-5 max-w-[520px] min-[900px]:max-w-none w-full mx-auto">
         {/* Hero Headline + Accuracy & You/Opp Toggle */}
         <div className="flex items-start justify-between gap-3 pt-1">
           <div className="min-w-0 flex-1">
-            <h2 className="font-editorial text-[26px] min-[900px]:text-[24px] leading-[1.12] font-semibold tracking-tight text-[var(--text-primary)] m-0">
+            <h2 className="font-editorial text-[26px] min-[900px]:text-[28px] leading-[1.12] font-semibold tracking-tight text-[var(--text-primary)] m-0">
               {headline}
             </h2>
-            <p className="mt-1.5 mb-0 text-xs text-[var(--text-muted)] truncate">
+            <p className="mt-1.5 mb-0 text-xs min-[900px]:text-sm text-[var(--text-muted)] truncate">
               {review.openingName} · Est. {activeStats.estimatedRating}
             </p>
           </div>
 
           <div className="flex flex-col items-end shrink-0">
-            <span className="font-editorial text-[28px] min-[900px]:text-[26px] leading-none font-semibold text-[var(--text-primary)]">
+            <span className="font-editorial text-[28px] min-[900px]:text-[30px] leading-none font-semibold text-[var(--text-primary)]">
               {activeStats.accuracy.toFixed(1)}%
             </span>
-            <span className="text-[11px] text-[var(--text-muted)] mt-0.5">accuracy</span>
+            <span className="text-[11px] min-[900px]:text-xs text-[var(--text-muted)] mt-0.5">
+              accuracy
+            </span>
 
             {/* Segmented You / Opp (or White / Black) Toggle */}
             <div
@@ -222,7 +277,7 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
                     key={side}
                     type="button"
                     onClick={() => setFocusSide(side)}
-                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold transition cursor-pointer ${
+                    className={`px-2.5 min-[900px]:px-3 py-0.5 min-[900px]:py-1 rounded-full text-[11px] min-[900px]:text-xs font-semibold transition cursor-pointer ${
                       isSelected
                         ? 'bg-[var(--bg-card)] text-[var(--text-primary)] shadow-xs'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -298,7 +353,7 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
         )}
 
         {/* 3x2 Tappable Move Stat Cards */}
-        <div className="grid grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-3 gap-2.5 min-[900px]:gap-3">
           {summaryCards.map((card) => {
             const clickable = card.count > 0;
             return (
@@ -307,7 +362,7 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
                 type="button"
                 disabled={!clickable}
                 onClick={() => onJumpToClassification(activeSide, card.jumpKeys)}
-                className={`rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] px-3 py-3 text-left flex flex-col gap-1.5 shadow-[var(--shadow-card)] transition ${
+                className={`rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] px-3 py-3 min-[900px]:px-4 min-[900px]:py-3.5 text-left flex flex-col gap-1.5 shadow-[var(--shadow-card)] transition ${
                   clickable
                     ? 'hover:border-[var(--border-strong)] hover:-translate-y-[1px] active:translate-y-0 cursor-pointer'
                     : 'opacity-70 cursor-default'
@@ -315,11 +370,11 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
               >
                 <div className="flex items-center gap-2">
                   <ClassificationBadge classification={card.badgeKey} size="md" />
-                  <span className="text-lg font-bold leading-none text-[var(--text-primary)]">
+                  <span className="text-lg min-[900px]:text-xl font-bold leading-none text-[var(--text-primary)]">
                     {card.count}
                   </span>
                 </div>
-                <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                <span className="text-[11px] min-[900px]:text-xs font-medium text-[var(--text-muted)]">
                   {card.label}
                 </span>
               </button>
@@ -327,16 +382,66 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
           })}
         </div>
 
+        {/* Optional AI Coach Narrative Summary (auto-visible when Google AI key is saved) */}
+        {aiEnabled && (
+          <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] shadow-[var(--shadow-card)] p-3.5 min-[900px]:p-4 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs min-[900px]:text-sm font-bold text-[#81b64c]">
+                <Sparkles size={14} />
+                Coach Summary
+              </span>
+              {coachSummary && !coachLoading && (
+                <button
+                  type="button"
+                  onClick={() => handleGenerateCoachSummary(true)}
+                  className="text-[10px] min-[900px]:text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  Refresh
+                </button>
+              )}
+            </div>
+
+            {coachLoading ? (
+              <div className="flex items-center gap-2 text-xs min-[900px]:text-sm text-[var(--text-secondary)] py-1">
+                <Loader2 size={14} className="animate-spin text-[#81b64c]" />
+                <span>Writing your game story...</span>
+              </div>
+            ) : coachSummary ? (
+              <p className="font-editorial text-[14.5px] min-[900px]:text-base leading-relaxed text-[var(--text-primary)] m-0 text-prose">
+                {coachSummary}
+              </p>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs min-[900px]:text-sm text-[var(--text-secondary)]">
+                  Get a concise story of your game &amp; 1 habit for next time.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleGenerateCoachSummary(false)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#81b64c]/18 text-[#81b64c] border border-[#81b64c]/35 hover:bg-[#81b64c]/28 text-xs font-bold shrink-0 transition cursor-pointer"
+                >
+                  <Sparkles size={11} />
+                  Summarize
+                </button>
+              </div>
+            )}
+
+            {coachError && (
+              <div className="text-[11px] min-[900px]:text-xs text-[#ff7769]">{coachError}</div>
+            )}
+          </div>
+        )}
+
         {/* Expandable Full Stats & Phase Breakdown (Native <details>) */}
         <details className="editorial-details rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] shadow-[var(--shadow-card)]">
-          <summary className="flex items-center justify-between px-3.5 py-3 text-xs font-semibold text-[var(--text-secondary)] select-none">
+          <summary className="flex items-center justify-between px-3.5 min-[900px]:px-4 py-3 min-[900px]:py-3.5 text-xs min-[900px]:text-sm font-semibold text-[var(--text-secondary)] select-none">
             <span>Full stats &amp; phase breakdown</span>
-            <ChevronDown size={15} className="details-chevron text-[var(--text-muted)]" />
+            <ChevronDown size={16} className="details-chevron text-[var(--text-muted)]" />
           </summary>
 
-          <div className="px-3.5 pb-3.5 pt-1 border-t border-[var(--border-subtle)] flex flex-col gap-3.5">
+          <div className="px-3.5 min-[900px]:px-4 pb-4 pt-1.5 border-t border-[var(--border-subtle)] flex flex-col gap-4">
             {/* Both Players Accuracy & Estimated Rating */}
-            <div className="grid grid-cols-[1fr_72px_72px] items-center gap-2 pt-1.5 text-xs">
+            <div className="grid grid-cols-[1fr_76px_76px] items-center gap-2 pt-1.5 text-xs min-[900px]:text-sm">
               <span className="font-semibold text-[var(--text-muted)]">Player</span>
               <span className="text-center font-semibold truncate text-[var(--text-secondary)]">
                 {game.headers.white}
@@ -363,8 +468,8 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
             </div>
 
             {/* Phase Grades */}
-            <div className="flex flex-col gap-1.5 pt-1 border-t border-[var(--border-subtle)]">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+            <div className="flex flex-col gap-2 pt-1.5 border-t border-[var(--border-subtle)]">
+              <span className="text-[11px] min-[900px]:text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
                 Phase Breakdown
               </span>
               {phaseRows.map(({ key, label }) => {
@@ -373,14 +478,14 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
                 return (
                   <div
                     key={key}
-                    className="grid grid-cols-[1fr_72px_72px] items-center gap-2 py-0.5 text-xs"
+                    className="grid grid-cols-[1fr_76px_76px] items-center gap-2 py-0.5 text-xs min-[900px]:text-sm"
                   >
                     <span className="text-[var(--text-secondary)]">{label}</span>
                     <div className="flex justify-center">
                       <span
                         title={`White ${label}: ${wg.label}`}
                         style={{ backgroundColor: wg.bg, color: wg.color }}
-                        className="inline-flex items-center justify-center w-5 h-5 rounded-full text-[10px] font-extrabold"
+                        className="inline-flex items-center justify-center w-6 h-6 rounded-full text-[11px] font-extrabold"
                       >
                         {wg.symbol}
                       </span>
@@ -389,7 +494,7 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
                       <span
                         title={`Black ${label}: ${bg.label}`}
                         style={{ backgroundColor: bg.bg, color: bg.color }}
-                        className="inline-flex items-center justify-center w-5 h-5 rounded-full text-[10px] font-extrabold"
+                        className="inline-flex items-center justify-center w-6 h-6 rounded-full text-[11px] font-extrabold"
                       >
                         {bg.symbol}
                       </span>
@@ -400,8 +505,8 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
             </div>
 
             {/* Complete 10-Row White vs Black Classification Breakdown */}
-            <div className="flex flex-col gap-1 pt-1 border-t border-[var(--border-subtle)]">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-0.5">
+            <div className="flex flex-col gap-1.5 pt-1.5 border-t border-[var(--border-subtle)]">
+              <span className="text-[11px] min-[900px]:text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-0.5">
                 All Classifications
               </span>
               {CLASSIFICATION_LIST.map((meta) => {
@@ -412,13 +517,15 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
                     key={meta.key}
                     className="grid grid-cols-[1fr_48px_28px_48px] items-center py-0.5 rounded hover:bg-[var(--bg-surface-hover)]/60 transition"
                   >
-                    <span className="text-xs text-[var(--text-secondary)]">{meta.label}</span>
+                    <span className="text-xs min-[900px]:text-sm text-[var(--text-secondary)]">
+                      {meta.label}
+                    </span>
                     <button
                       type="button"
                       disabled={wCount === 0}
                       onClick={() => onJumpToClassification('white', meta.key)}
                       style={{ color: wCount > 0 ? CLASSIFICATION_MAP[meta.key].color : undefined }}
-                      className={`text-center text-xs font-bold font-mono-chess rounded py-0.5 ${
+                      className={`text-center text-xs min-[900px]:text-sm font-bold font-mono-chess rounded py-0.5 ${
                         wCount > 0
                           ? 'hover:underline cursor-pointer'
                           : 'text-[var(--text-muted)] opacity-45 cursor-default'
@@ -434,7 +541,7 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
                       disabled={bCount === 0}
                       onClick={() => onJumpToClassification('black', meta.key)}
                       style={{ color: bCount > 0 ? CLASSIFICATION_MAP[meta.key].color : undefined }}
-                      className={`text-center text-xs font-bold font-mono-chess rounded py-0.5 ${
+                      className={`text-center text-xs min-[900px]:text-sm font-bold font-mono-chess rounded py-0.5 ${
                         bCount > 0
                           ? 'hover:underline cursor-pointer'
                           : 'text-[var(--text-muted)] opacity-45 cursor-default'
@@ -451,7 +558,7 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
       </div>
 
       {/* Bottom Pill CTA + Secondary Retry Link */}
-      <div className="px-4 pt-2.5 pb-4 shrink-0 safe-bottom max-w-[520px] w-full mx-auto flex flex-col items-center gap-2">
+      <div className="px-4 min-[900px]:px-6 pt-2.5 pb-4 shrink-0 safe-bottom max-w-[520px] min-[900px]:max-w-none w-full mx-auto flex flex-col items-center gap-2">
         <button
           type="button"
           onClick={onStartReview}
@@ -459,7 +566,7 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
             backgroundColor: 'var(--cta-primary-bg)',
             color: 'var(--cta-primary-text)',
           }}
-          className="w-full py-3.5 rounded-full font-bold text-[15px] tracking-tight shadow-md hover:brightness-105 active:scale-[0.99] transition cursor-pointer"
+          className="w-full py-3.5 rounded-full font-bold text-[15px] min-[900px]:text-base tracking-tight shadow-md hover:brightness-105 active:scale-[0.99] transition cursor-pointer"
         >
           Full review
         </button>
@@ -468,9 +575,9 @@ export const GameScorecard: React.FC<GameScorecardProps> = ({
           <button
             type="button"
             onClick={onRetryMistakes}
-            className="inline-flex items-center gap-1.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 py-1 text-xs min-[900px]:text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition cursor-pointer"
           >
-            <RotateCcw size={12} />
+            <RotateCcw size={13} />
             <span>
               Retry {drillCount} {drillCount === 1 ? 'mistake' : 'mistakes'}
             </span>

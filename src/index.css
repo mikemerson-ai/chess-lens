@@ -48,9 +48,20 @@ body,
   margin: 0;
   padding: 0;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  line-height: 1.5;
   background-color: var(--bg-app);
   color: var(--text-primary);
   -webkit-tap-highlight-color: transparent;
+}
+
+.text-prose {
+  max-width: 65ch;
+  text-wrap: pretty;
+  overflow-wrap: break-word;
+}
+
+.text-heading-balance {
+  text-wrap: balance;
 }
 
 .safe-top {
@@ -101,14 +112,20 @@ body,
 @media (min-width: 900px) {
   .board-stage {
     container-type: size;
-    --eval-reserve: 42px;
-    --stage-pad-x: 36px;
+    --eval-reserve: 44px;
+    --stage-pad-x: 44px;
+    --board-chrome-y: 118px;
+  }
+
+  .board-stage[data-explore="true"] {
+    --board-chrome-y: 158px;
   }
 
   .board-stage-inner {
     --board-size: min(
       calc(100cqh - var(--board-chrome-y)),
-      calc(100cqw - var(--stage-pad-x) - var(--eval-reserve))
+      calc(100cqw - var(--stage-pad-x) - var(--eval-reserve)),
+      820px
     );
   }
 }
@@ -124,11 +141,11 @@ body,
 
 @media (min-width: 900px) and (min-height: 850px) {
   .board-stage[data-coach-strip="true"] {
-    --board-chrome-y: 216px;
+    --board-chrome-y: 236px;
   }
 
   .board-stage[data-coach-strip="true"][data-explore="true"] {
-    --board-chrome-y: 254px;
+    --board-chrome-y: 276px;
   }
 
   .desktop-coach-strip {
@@ -206,6 +223,13 @@ dialog:modal {
   overflow: hidden;
   width: 100%;
   margin: auto;
+}
+
+@media (min-width: 900px) {
+  dialog:modal {
+    max-width: min(92vw, 720px);
+    border-radius: 16px;
+  }
 }
 
 dialog::backdrop {

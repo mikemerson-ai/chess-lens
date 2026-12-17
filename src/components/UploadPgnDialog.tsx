@@ -107,10 +107,10 @@ export const UploadPgnDialog: React.FC<UploadPgnDialogProps> = ({
     >
       <div className="flex flex-col">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-subtle)]">
+        <div className="flex items-center justify-between px-5 min-[900px]:px-6 py-4 min-[900px]:py-5 border-b border-[var(--border-subtle)]">
           <div className="flex items-center gap-2.5">
-            <Upload size={18} className="text-[#81b64c]" />
-            <h1 id={titleId} className="text-base font-extrabold m-0">
+            <Upload size={19} className="text-[#81b64c]" />
+            <h1 id={titleId} className="text-base min-[900px]:text-lg font-extrabold m-0">
               Upload or Paste PGN
             </h1>
           </div>
@@ -118,32 +118,32 @@ export const UploadPgnDialog: React.FC<UploadPgnDialogProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="p-1.5 rounded-md hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)]"
+            className="p-1.5 rounded-md hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)] cursor-pointer"
           >
             <X size={18} />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-5 flex flex-col gap-4">
+        <div className="p-5 min-[900px]:p-6 flex flex-col gap-4 min-[900px]:gap-5">
           {/* Collection Toggle */}
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-2 gap-3">
             <button
               type="button"
               onClick={() => setCollection('my-games')}
-              className={`flex items-start gap-2.5 p-3 rounded-lg border text-left transition ${
+              className={`flex items-start gap-2.5 p-3 min-[900px]:p-3.5 rounded-lg min-[900px]:rounded-xl border text-left transition cursor-pointer ${
                 collection === 'my-games'
                   ? 'border-[#81b64c] bg-[#81b64c]/12'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]'
               }`}
             >
               <Trophy
-                size={18}
+                size={19}
                 className={collection === 'my-games' ? 'text-[#81b64c] shrink-0 mt-0.5' : 'text-[var(--text-muted)] shrink-0 mt-0.5'}
               />
               <div>
-                <div className="text-xs font-bold">My Games</div>
-                <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                <div className="text-xs min-[900px]:text-sm font-bold">My Games</div>
+                <div className="text-[11px] min-[900px]:text-xs text-[var(--text-muted)] mt-0.5">
                   Games you played — tracked in My Improvement
                 </div>
               </div>
@@ -152,19 +152,19 @@ export const UploadPgnDialog: React.FC<UploadPgnDialogProps> = ({
             <button
               type="button"
               onClick={() => setCollection('study-pgns')}
-              className={`flex items-start gap-2.5 p-3 rounded-lg border text-left transition ${
+              className={`flex items-start gap-2.5 p-3 min-[900px]:p-3.5 rounded-lg min-[900px]:rounded-xl border text-left transition cursor-pointer ${
                 collection === 'study-pgns'
                   ? 'border-[#5c8bb0] bg-[#5c8bb0]/15'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]'
               }`}
             >
               <BookOpen
-                size={18}
+                size={19}
                 className={collection === 'study-pgns' ? 'text-[#7fb2db] shrink-0 mt-0.5' : 'text-[var(--text-muted)] shrink-0 mt-0.5'}
               />
               <div>
-                <div className="text-xs font-bold">Study PGNs</div>
-                <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                <div className="text-xs min-[900px]:text-sm font-bold">Study PGNs</div>
+                <div className="text-[11px] min-[900px]:text-xs text-[var(--text-muted)] mt-0.5">
                   Master games &amp; openings — separate from your stats
                 </div>
               </div>
@@ -184,17 +184,17 @@ export const UploadPgnDialog: React.FC<UploadPgnDialogProps> = ({
               const f = e.dataTransfer.files?.[0];
               if (f) handleFileRead(f);
             }}
-            className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed py-5 px-4 cursor-pointer transition ${
+            className={`flex flex-col items-center justify-center gap-1.5 rounded-lg min-[900px]:rounded-xl border-2 border-dashed py-5 min-[900px]:py-6 px-4 cursor-pointer transition ${
               isDragging
                 ? 'border-[#81b64c] bg-[#81b64c]/10'
                 : 'border-[var(--border-strong)] bg-[var(--bg-surface)] hover:border-[#81b64c]/60'
             }`}
           >
-            <FileUp size={22} className="text-[#81b64c]" />
-            <span className="text-xs font-semibold">
+            <FileUp size={24} className="text-[#81b64c]" />
+            <span className="text-xs min-[900px]:text-sm font-semibold">
               Drop a <code className="font-mono-chess">.pgn</code> file here or click to browse
             </span>
-            <span className="text-[11px] text-[var(--text-muted)]">
+            <span className="text-[11px] min-[900px]:text-xs text-[var(--text-muted)]">
               Supports single games, multi-game archives, clock tags, and variations
             </span>
             <input
@@ -210,7 +210,10 @@ export const UploadPgnDialog: React.FC<UploadPgnDialogProps> = ({
 
           {/* Paste PGN Textarea */}
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="pgn-paste-area" className="text-xs font-semibold text-[var(--text-secondary)]">
+            <label
+              htmlFor="pgn-paste-area"
+              className="text-xs min-[900px]:text-sm font-semibold text-[var(--text-secondary)]"
+            >
               Or paste PGN text directly
             </label>
             <textarea
@@ -222,28 +225,28 @@ export const UploadPgnDialog: React.FC<UploadPgnDialogProps> = ({
                 setError(null);
               }}
               placeholder={`[White "You"]\n[Black "Opponent"]\n[Result "1-0"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 ...`}
-              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 text-xs font-mono-chess text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#81b64c]"
+              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 text-xs min-[900px]:text-sm font-mono-chess text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#81b64c]"
             />
           </div>
 
           {error && (
-            <div className="rounded-md bg-[#ca3431]/15 border border-[#ca3431]/40 px-3 py-2 text-xs text-[#ff7769]">
+            <div className="rounded-md bg-[#ca3431]/15 border border-[#ca3431]/40 px-3.5 py-2.5 text-xs min-[900px]:text-sm text-[#ff7769]">
               {error}
             </div>
           )}
 
           {/* Footer Buttons */}
           <div className="flex items-center justify-between pt-1">
-            <span className="text-xs text-[var(--text-muted)]">
+            <span className="text-xs min-[900px]:text-sm text-[var(--text-muted)]">
               {previewCount > 0
                 ? `${previewCount} valid game${previewCount > 1 ? 's' : ''} detected`
                 : 'Ready for PGN input'}
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-lg text-xs font-semibold border border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]"
+                className="px-4 py-2 min-[900px]:py-2.5 rounded-lg text-xs min-[900px]:text-sm font-semibold border border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
               >
                 Cancel
               </button>
@@ -251,7 +254,7 @@ export const UploadPgnDialog: React.FC<UploadPgnDialogProps> = ({
                 type="button"
                 onClick={handleImportSubmit}
                 disabled={!pgnText.trim()}
-                className="btn-review-green px-5 py-2 rounded-lg text-xs cursor-pointer"
+                className="btn-review-green px-5 py-2 min-[900px]:py-2.5 rounded-lg text-xs min-[900px]:text-sm cursor-pointer"
               >
                 Load {previewCount > 1 ? `${previewCount} Games` : 'Game'}
               </button>

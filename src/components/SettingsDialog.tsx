@@ -1,5 +1,13 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { Download, Monitor, Moon, Settings, Sun, Upload, X } from 'lucide-react';
+import {
+  Download,
+  Monitor,
+  Moon,
+  Settings,
+  Sun,
+  Upload,
+  X,
+} from 'lucide-react';
 import type { AnalysisDepthPreset, UserProfile } from '../types/chess';
 import { BOARD_THEMES } from '../utils/classificationMeta';
 import { exportBackupJson, importBackupJson } from '../storage/db';
@@ -148,10 +156,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       onPointerUp={handlePointerUp}
     >
       <div className="flex flex-col">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-subtle)]">
-          <div className="flex items-center gap-2">
-            <Settings size={18} className="text-[#81b64c]" />
-            <h1 id={titleId} className="text-base font-extrabold m-0">
+        <div className="flex items-center justify-between px-5 min-[900px]:px-6 py-4 min-[900px]:py-5 border-b border-[var(--border-subtle)]">
+          <div className="flex items-center gap-2.5">
+            <Settings size={19} className="text-[#81b64c]" />
+            <h1 id={titleId} className="text-base min-[900px]:text-lg font-extrabold m-0">
               Settings &amp; Profile
             </h1>
           </div>
@@ -159,16 +167,16 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close settings"
-            className="p-1.5 rounded-md hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)]"
+            className="p-1.5 rounded-md hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)] cursor-pointer"
           >
             <X size={18} />
           </button>
         </div>
 
-        <div className="p-5 flex flex-col gap-4 max-h-[75vh] overflow-y-auto">
+        <div className="p-5 min-[900px]:p-6 flex flex-col gap-4 min-[900px]:gap-5 max-h-[75vh] overflow-y-auto">
           {/* Player Usernames */}
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="profile-usernames" className="text-xs font-bold">
+            <label htmlFor="profile-usernames" className="text-xs min-[900px]:text-sm font-bold">
               Your Chess Username(s)
             </label>
             <input
@@ -177,17 +185,17 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
               value={usernamesText}
               onChange={(e) => setUsernamesText(e.target.value)}
               placeholder="e.g. mikemerson, YourLichessName"
-              className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#81b64c]"
+              className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 min-[900px]:py-2.5 text-xs min-[900px]:text-sm text-[var(--text-primary)] focus:outline-none focus:border-[#81b64c]"
             />
-            <span className="text-[11px] text-[var(--text-muted)]">
+            <span className="text-[11px] min-[900px]:text-xs text-[var(--text-muted)]">
               Comma-separated. Used to auto-detect whether you played White or Black in uploaded PGNs.
             </span>
           </div>
 
           {/* Color Scheme */}
           <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-bold">Appearance</span>
-            <div className="grid grid-cols-3 gap-2">
+            <span className="text-xs min-[900px]:text-sm font-bold">Appearance</span>
+            <div className="grid grid-cols-3 gap-2.5">
               {(
                 [
                   { id: 'dark', label: 'Dark', icon: Moon },
@@ -199,13 +207,13 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   key={id}
                   type="button"
                   onClick={() => handleSchemeChange(id)}
-                  className={`flex items-center justify-center gap-1.5 py-2 rounded-lg border text-xs font-semibold transition ${
+                  className={`flex items-center justify-center gap-2 py-2 min-[900px]:py-2.5 rounded-lg border text-xs min-[900px]:text-sm font-semibold transition cursor-pointer ${
                     schemePref === id
                       ? 'border-[#81b64c] bg-[#81b64c]/15 text-[#81b64c]'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]'
                   }`}
                 >
-                  <Icon size={14} />
+                  <Icon size={15} />
                   {label}
                 </button>
               ))}
@@ -214,8 +222,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
           {/* Board Theme */}
           <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-bold">Board Colors</span>
-            <div className="grid grid-cols-2 gap-2">
+            <span className="text-xs min-[900px]:text-sm font-bold">Board Colors</span>
+            <div className="grid grid-cols-2 gap-2.5">
               {(Object.keys(BOARD_THEMES) as (keyof typeof BOARD_THEMES)[]).map((key) => {
                 const t = BOARD_THEMES[key];
                 return (
@@ -223,7 +231,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     key={key}
                     type="button"
                     onClick={() => setBoardTheme(key)}
-                    className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-xs font-semibold transition ${
+                    className={`flex items-center gap-2.5 px-3 py-2 min-[900px]:py-2.5 rounded-lg border text-xs min-[900px]:text-sm font-semibold transition cursor-pointer ${
                       boardTheme === key
                         ? 'border-[#81b64c] bg-[#81b64c]/15'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]'
@@ -244,8 +252,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
           {/* Stockfish Analysis Depth */}
           <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-bold">Stockfish Game Review Depth</span>
-            <div className="grid grid-cols-3 gap-2">
+            <span className="text-xs min-[900px]:text-sm font-bold">Stockfish Game Review Depth</span>
+            <div className="grid grid-cols-3 gap-2.5">
               {(
                 [
                   { id: 'fast', label: 'Fast', desc: 'Depth 11→14' },
@@ -257,25 +265,27 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   key={opt.id}
                   type="button"
                   onClick={() => setDefaultDepth(opt.id)}
-                  className={`flex flex-col items-center py-2 px-2 rounded-lg border transition ${
+                  className={`flex flex-col items-center py-2.5 px-2.5 rounded-lg border transition cursor-pointer ${
                     defaultDepth === opt.id
                       ? 'border-[#81b64c] bg-[#81b64c]/15'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]'
                   }`}
                 >
-                  <span className="text-xs font-bold">{opt.label}</span>
-                  <span className="text-[10px] text-[var(--text-muted)]">{opt.desc}</span>
+                  <span className="text-xs min-[900px]:text-sm font-bold">{opt.label}</span>
+                  <span className="text-[10px] min-[900px]:text-xs text-[var(--text-muted)]">
+                    {opt.desc}
+                  </span>
                 </button>
               ))}
             </div>
           </div>
 
           {/* Toggles */}
-          <div className="flex flex-col gap-2.5 pt-1">
-            <label className="flex items-center justify-between text-xs cursor-pointer">
+          <div className="flex flex-col gap-3 pt-1">
+            <label className="flex items-center justify-between gap-3 text-xs min-[900px]:text-sm cursor-pointer">
               <div>
                 <div className="font-semibold">Live Lichess Opening Explorer</div>
-                <div className="text-[11px] text-[var(--text-muted)]">
+                <div className="text-[11px] min-[900px]:text-xs text-[var(--text-muted)]">
                   Fetch master win/draw/loss book stats (cached locally; offline ECO always works)
                 </div>
               </div>
@@ -283,14 +293,14 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 type="checkbox"
                 checked={enableLichessExplorer}
                 onChange={(e) => setEnableLichessExplorer(e.target.checked)}
-                className="w-4 h-4 accent-[#81b64c]"
+                className="w-4 h-4 accent-[#81b64c] shrink-0"
               />
             </label>
 
-            <label className="flex items-center justify-between text-xs cursor-pointer">
+            <label className="flex items-center justify-between gap-3 text-xs min-[900px]:text-sm cursor-pointer">
               <div>
                 <div className="font-semibold">Move Sound Effects</div>
-                <div className="text-[11px] text-[var(--text-muted)]">
+                <div className="text-[11px] min-[900px]:text-xs text-[var(--text-muted)]">
                   Play subtle audio cues on moves, captures, and checks
                 </div>
               </div>
@@ -298,28 +308,28 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 type="checkbox"
                 checked={soundEnabled}
                 onChange={(e) => setSoundEnabled(e.target.checked)}
-                className="w-4 h-4 accent-[#81b64c]"
+                className="w-4 h-4 accent-[#81b64c] shrink-0"
               />
             </label>
           </div>
 
           {/* Local Data Backup */}
-          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 flex flex-col gap-2">
-            <div className="text-xs font-bold">Local Library Backup</div>
-            <div className="text-[11px] text-[var(--text-muted)]">
+          <div className="rounded-lg min-[900px]:rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 min-[900px]:p-4 flex flex-col gap-2.5">
+            <div className="text-xs min-[900px]:text-sm font-bold">Local Library Backup</div>
+            <div className="text-[11px] min-[900px]:text-xs text-[var(--text-muted)]">
               Your games and reviews are stored locally in your browser. Export a JSON backup anytime.
             </div>
-            <div className="flex items-center gap-2 pt-1">
+            <div className="flex items-center gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={handleExport}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--border-strong)] bg-[var(--bg-sidebar)] hover:bg-[var(--bg-surface-hover)]"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs min-[900px]:text-sm font-semibold border border-[var(--border-strong)] bg-[var(--bg-sidebar)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
               >
-                <Download size={13} />
+                <Download size={14} />
                 Export Backup
               </button>
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--border-strong)] bg-[var(--bg-sidebar)] hover:bg-[var(--bg-surface-hover)] cursor-pointer">
-                <Upload size={13} />
+              <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs min-[900px]:text-sm font-semibold border border-[var(--border-strong)] bg-[var(--bg-sidebar)] hover:bg-[var(--bg-surface-hover)] cursor-pointer">
+                <Upload size={14} />
                 Restore Backup
                 <input
                   type="file"
@@ -333,24 +343,26 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
               </label>
             </div>
             {backupStatus && (
-              <div className="text-[11px] text-[#81b64c] font-medium">{backupStatus}</div>
+              <div className="text-[11px] min-[900px]:text-xs text-[#81b64c] font-medium">
+                {backupStatus}
+              </div>
             )}
           </div>
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end gap-2 px-5 py-3.5 border-t border-[var(--border-subtle)]">
+        <div className="flex justify-end gap-2.5 px-5 min-[900px]:px-6 py-4 border-t border-[var(--border-subtle)]">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-lg text-xs font-semibold border border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]"
+            className="px-4 py-2 min-[900px]:py-2.5 rounded-lg text-xs min-[900px]:text-sm font-semibold border border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={handleSave}
-            className="btn-review-green px-5 py-2 rounded-lg text-xs cursor-pointer"
+            className="btn-review-green px-5 py-2 min-[900px]:py-2.5 rounded-lg text-xs min-[900px]:text-sm cursor-pointer"
           >
             Save Settings
           </button>
