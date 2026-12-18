@@ -22,23 +22,45 @@ export const GEMINI_MODEL_PRESETS = [
     label: 'Gemini 3.8 Flash (Latest Pinned Fast)',
   },
   {
-    id: 'gemini-2.5-flash',
-    label: 'Gemini 2.5 Flash (Stable — Balanced & Efficient)',
+    id: 'gemini-3.7-flash',
+    label: 'Gemini 3.7 Flash (Recent Stable Fast)',
   },
   {
-    id: 'gemini-2.5-flash-lite',
-    label: 'Gemini 2.5 Flash-Lite (Ultra-Light & Lowest Cost)',
+    id: 'gemini-3.6-flash',
+    label: 'Gemini 3.6 Flash (Stable Workhorse)',
+  },
+  {
+    id: 'gemini-flash-lite-latest',
+    label: 'Gemini Flash-Lite Latest (High-Throughput Auto)',
+  },
+  {
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash-Lite (Ultra-Light & Lowest Cost)',
   },
 ] as const;
 
-const FLASH_FALLBACK_ORDER = [
+// Ordered from best/latest Flash -> recent active Flash -> latest Flash-Lite -> additional
+// active Flash & Flash-Lite fallbacks. Placing gemini-flash-lite-latest right after the first
+// older Flash fallback ensures fast failover during heavy Flash traffic spikes without using
+// deprecated/phased-out models (e.g. gemini-2.5-flash).
+export const FLASH_FALLBACK_ORDER = [
   'gemini-flash-latest',
-  'gemini-3.8-flash',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-];
+  'gemini-3.7-flash',
+  'gemini-flash-lite-latest',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+] as const;
 
-let cachedWorkingFlashModel: string | null = null;
+const REQUEST_TIMEOUT_MS = 8_000;
+const TRANSIENT_COOLDOWN_MS = 90_000;
+
+// Models that returned 404/retired are skipped for the rest of the session.
+const retiredModels = new Set<string>();
+// Models that returned 503/429/timeout are temporarily cooled down, then retried automatically.
+const transientCooldownUntil = new Map<string, number>();
+// Models that reject thinkingConfig (e.g. Gemini 3.5 Flash-Lite) skip it on future calls.
+const noThinkingConfigModels = new Set<string>();
 
 export function getEnvGeminiApiKey(): string {
   return ENV_GEMINI_API_KEY;
@@ -68,14 +90,36 @@ interface GeminiResponsePayload {
   };
 }
 
+type GeminiErrorKind = 'auth' | 'retired' | 'transient' | 'fatal';
+
 class GeminiHttpError extends Error {
   status: number;
-  isModelUnavailable: boolean;
+  kind: GeminiErrorKind;
 
-  constructor(message: string, status: number, isModelUnavailable = false) {
+  constructor(message: string, status: number, kind: GeminiErrorKind = 'fatal') {
     super(message);
     this.status = status;
-    this.isModelUnavailable = isModelUnavailable;
+    this.kind = kind;
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+    const message = isAbort
+      ? 'Gemini request timed out under high traffic.'
+      : 'Network error contacting Gemini API.';
+    throw new GeminiHttpError(message, isAbort ? 504 : 503, 'transient');
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -110,31 +154,37 @@ async function callGeminiOnce(
     },
   });
 
-  let resp = await fetch(endpoint, {
+  const sendThinkingConfig = disableThinking && !noThinkingConfigModels.has(cleanModel);
+
+  let resp = await fetchWithTimeout(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(makeBody(disableThinking)),
+    body: JSON.stringify(makeBody(sendThinkingConfig)),
   });
 
-  // Graceful fallback if a selected model does not accept thinkingConfig
-  if (resp.status === 400 && disableThinking) {
+  // Graceful fallback if a selected model rejects thinkingConfig (some models return a generic
+  // 400 INVALID_ARGUMENT without mentioning "thinking" in the message).
+  if (resp.status === 400 && sendThinkingConfig) {
     const errText = await resp.text().catch(() => '');
-    if (errText.toLowerCase().includes('thinking')) {
-      resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(makeBody(false)),
-      });
-    } else {
-      const msg = extractGeminiError(errText, resp.status);
-      throw new GeminiHttpError(msg, resp.status, isModelUnavailableError(resp.status, msg));
+    const msg = extractGeminiError(errText, resp.status);
+    const kind = classifyGeminiError(resp.status, msg);
+    if (kind === 'retired' || kind === 'auth') {
+      throw new GeminiHttpError(msg, resp.status, kind);
+    }
+    resp = await fetchWithTimeout(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(makeBody(false)),
+    });
+    if (resp.ok) {
+      noThinkingConfigModels.add(cleanModel);
     }
   }
 
   if (!resp.ok) {
     const raw = await resp.text().catch(() => '');
     const msg = extractGeminiError(raw, resp.status);
-    throw new GeminiHttpError(msg, resp.status, isModelUnavailableError(resp.status, msg));
+    throw new GeminiHttpError(msg, resp.status, classifyGeminiError(resp.status, msg));
   }
 
   const data = (await resp.json()) as GeminiResponsePayload;
@@ -144,22 +194,53 @@ async function callGeminiOnce(
     .trim();
 
   if (!text) {
-    throw new Error('AI Coach returned an empty response.');
+    throw new GeminiHttpError('AI Coach returned an empty response.', 502, 'transient');
   }
   return text;
 }
 
-function isModelUnavailableError(status: number, message: string): boolean {
-  if (status === 404) return true;
-  if (status !== 400) return false;
+function classifyGeminiError(status: number, message: string): GeminiErrorKind {
   const lower = message.toLowerCase();
-  return (
-    lower.includes('not found') ||
-    lower.includes('deprecated') ||
-    lower.includes('no longer available') ||
-    lower.includes('not supported for generatecontent') ||
-    lower.includes('retired')
-  );
+
+  if (status === 401 || status === 403) {
+    return 'auth';
+  }
+
+  if (status === 404) {
+    return 'retired';
+  }
+
+  if (
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    lower.includes('overloaded') ||
+    lower.includes('high demand') ||
+    lower.includes('temporarily unavailable') ||
+    lower.includes('service unavailable') ||
+    lower.includes('resource exhausted') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota') ||
+    lower.includes('try again later') ||
+    lower.includes('deadline exceeded')
+  ) {
+    return 'transient';
+  }
+
+  if (
+    status === 400 &&
+    (lower.includes('not found') ||
+      lower.includes('deprecated') ||
+      lower.includes('no longer available') ||
+      lower.includes('not supported for generatecontent') ||
+      lower.includes('retired'))
+  ) {
+    return 'retired';
+  }
+
+  return 'fatal';
 }
 
 interface GeminiModelsListResponse {
@@ -169,12 +250,14 @@ interface GeminiModelsListResponse {
   }[];
 }
 
-async function discoverLatestFlashModel(apiKey: string): Promise<string | null> {
+async function discoverFlashModels(apiKey: string): Promise<string[]> {
   try {
-    const resp = await fetch(
+    const resp = await fetchWithTimeout(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey.trim())}`,
+      { method: 'GET' },
+      8_000,
     );
-    if (!resp.ok) return null;
+    if (!resp.ok) return [];
     const data = (await resp.json()) as GeminiModelsListResponse;
     const flashModels = (data.models || [])
       .filter(
@@ -184,19 +267,29 @@ async function discoverLatestFlashModel(apiKey: string): Promise<string | null> 
           m.name.toLowerCase().includes('flash'),
       )
       .map((m) => m.name!.replace(/^models\//, ''))
-      .filter((id) => !id.includes('embedding') && !id.includes('tts') && !id.includes('image'));
+      .filter(
+        (id) =>
+          !id.includes('embedding') &&
+          !id.includes('tts') &&
+          !id.includes('image') &&
+          !id.includes('omni') &&
+          !id.startsWith('gemini-2.5-flash') &&
+          !retiredModels.has(id),
+      );
 
-    if (flashModels.length === 0) return null;
-    // Prefer non-preview/non-exp stable or highest version Flash model
+    // Prefer stable (non-preview/non-exp) and newest Flash models first
     flashModels.sort((a, b) => {
       const aStable = a.includes('preview') || a.includes('exp') ? 0 : 1;
       const bStable = b.includes('preview') || b.includes('exp') ? 0 : 1;
       if (aStable !== bStable) return bStable - aStable;
+      const aLite = a.includes('lite') ? 0 : 1;
+      const bLite = b.includes('lite') ? 0 : 1;
+      if (aLite !== bLite) return bLite - aLite;
       return b.localeCompare(a, undefined, { numeric: true });
     });
-    return flashModels[0] || null;
+    return flashModels;
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -208,18 +301,36 @@ async function callGemini(
   maxOutputTokens: number,
   disableThinking = true,
 ): Promise<{ text: string; modelUsed: string }> {
-  const candidates = Array.from(
+  const now = Date.now();
+  const baseCandidates = Array.from(
     new Set(
-      [
-        preferredModel || DEFAULT_GEMINI_MODEL,
-        cachedWorkingFlashModel,
-        ...FLASH_FALLBACK_ORDER,
-      ].filter((m): m is string => Boolean(m && m.trim())),
+      [preferredModel || DEFAULT_GEMINI_MODEL, ...FLASH_FALLBACK_ORDER].filter(
+        (m): m is string => Boolean(m && m.trim()) && !retiredModels.has(m),
+      ),
     ),
   );
 
+  // Try healthy models first; keep temporarily cooled-down models as a last pass
+  // so a brief traffic spike never permanently downgrades the session.
+  const readyCandidates: string[] = [];
+  const cooledDownCandidates: string[] = [];
+  for (const model of baseCandidates) {
+    const cooldownUntil = transientCooldownUntil.get(model) ?? 0;
+    if (cooldownUntil > now) {
+      cooledDownCandidates.push(model);
+    } else {
+      transientCooldownUntil.delete(model);
+      readyCandidates.push(model);
+    }
+  }
+  const candidates = [...readyCandidates, ...cooledDownCandidates];
+
   let lastErr: unknown = null;
-  for (const candidate of candidates) {
+  let sawTransientFailure = false;
+  const tried = new Set<string>();
+
+  const tryCandidate = async (candidate: string): Promise<{ text: string; modelUsed: string } | null> => {
+    tried.add(candidate);
     try {
       const text = await callGeminiOnce(
         apiKey,
@@ -229,31 +340,44 @@ async function callGemini(
         maxOutputTokens,
         disableThinking,
       );
-      cachedWorkingFlashModel = candidate;
+      transientCooldownUntil.delete(candidate);
       return { text, modelUsed: candidate };
     } catch (err) {
       lastErr = err;
-      if (!(err instanceof GeminiHttpError) || !err.isModelUnavailable) {
+      if (!(err instanceof GeminiHttpError)) {
         throw err;
       }
+      if (err.kind === 'auth' || err.kind === 'fatal') {
+        throw err;
+      }
+      if (err.kind === 'retired') {
+        retiredModels.add(candidate);
+        return null;
+      }
+      // Transient high-traffic / 503 / 429 / timeout: cool down briefly & fail over
+      sawTransientFailure = true;
+      transientCooldownUntil.set(candidate, Date.now() + TRANSIENT_COOLDOWN_MS);
+      return null;
     }
+  };
+
+  for (const candidate of candidates) {
+    const result = await tryCandidate(candidate);
+    if (result) return result;
   }
 
-  // Last-resort live discovery from the Gemini Models API if all known IDs were retired
-  const discovered = await discoverLatestFlashModel(apiKey);
-  if (discovered && !candidates.includes(discovered)) {
-    const text = await callGeminiOnce(
-      apiKey,
-      discovered,
-      systemInstruction,
-      userPrompt,
-      maxOutputTokens,
-      disableThinking,
+  // Last-resort live discovery from the Gemini Models API if all known IDs were busy or retired
+  const discovered = (await discoverFlashModels(apiKey)).filter((id) => !tried.has(id)).slice(0, 2);
+  for (const candidate of discovered) {
+    const result = await tryCandidate(candidate);
+    if (result) return result;
+  }
+
+  if (sawTransientFailure) {
+    throw new Error(
+      'All Gemini Flash models are temporarily busy due to high traffic. Please try again in a moment.',
     );
-    cachedWorkingFlashModel = discovered;
-    return { text, modelUsed: discovered };
   }
-
   throw lastErr instanceof Error ? lastErr : new Error('No available Gemini Flash model found.');
 }
 
@@ -266,6 +390,7 @@ function extractGeminiError(raw: string, status: number): string {
   }
   if (status === 401 || status === 403) return 'Invalid Google AI Studio API key.';
   if (status === 429) return 'Rate limit reached on your API key. Try again in a moment.';
+  if (status === 503) return 'Gemini model is temporarily overloaded due to high traffic.';
   return `Gemini API error (HTTP ${status}).`;
 }
 
@@ -320,7 +445,7 @@ export async function explainMoveWithCoach(
     .filter(Boolean)
     .join('\n');
 
-  const model = DEFAULT_GEMINI_MODEL;
+  const model = config?.model?.trim() || DEFAULT_GEMINI_MODEL;
   const { text, modelUsed } = await callGemini(apiKey, model, systemInstruction, userPrompt, 220, true);
 
   await setCachedAiText({
@@ -384,7 +509,7 @@ export async function summarizeGameWithCoach(
     .filter(Boolean)
     .join('\n');
 
-  const model = DEFAULT_GEMINI_MODEL;
+  const model = config?.model?.trim() || DEFAULT_GEMINI_MODEL;
   const { text, modelUsed } = await callGemini(apiKey, model, systemInstruction, userPrompt, 300, true);
 
   await setCachedAiText({
