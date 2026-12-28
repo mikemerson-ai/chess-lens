@@ -37,6 +37,7 @@ export const DEFAULT_PROFILE: UserProfile = {
   enableLichessExplorer: true,
   soundEnabled: true,
   boardTheme: 'classic-green',
+  showStartupGreeting: true,
 };
 
 let dbPromise: Promise<IDBPDatabase<ChessStudioDB>> | null = null;

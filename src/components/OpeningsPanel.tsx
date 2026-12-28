@@ -15,8 +15,10 @@ import type { BookMoveOption, ChessGameRecord, SideColor } from '../types/chess'
 import type { OpeningDrillState } from '../hooks/useOpeningDrill';
 import {
   fetchLichessExplorer,
+  fetchLichessMasterGamePgn,
   lookupOfflineBook,
   type LichessExplorerResult,
+  type LichessMasterGameRef,
 } from '../engine/openingBook';
 import { getCachedExplorer, setCachedExplorer } from '../storage/db';
 import { FigurineSan } from './ChessPieces';
@@ -34,6 +36,7 @@ interface OpeningsPanelProps {
   onStopOpeningDrill: () => void;
   onRequestDrillHint: () => void;
   onRevealDrillMove: () => void;
+  onOpenMasterGamePgn?: (pgn: string, focusPly: number) => void;
 }
 
 export const OpeningsPanel: React.FC<OpeningsPanelProps> = ({
@@ -49,9 +52,12 @@ export const OpeningsPanel: React.FC<OpeningsPanelProps> = ({
   onStopOpeningDrill,
   onRequestDrillHint,
   onRevealDrillMove,
+  onOpenMasterGamePgn,
 }) => {
   const [explorer, setExplorer] = useState<LichessExplorerResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadingGameId, setLoadingGameId] = useState<string | null>(null);
+  const [masterGameErr, setMasterGameErr] = useState<string | null>(null);
   const [drillSide, setDrillSide] = useState<SideColor>(
     game.userSide === 'black' ? 'black' : 'white',
   );
@@ -403,6 +409,61 @@ export const OpeningsPanel: React.FC<OpeningsPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Master Games from this Exact Position (Lichess Masters Explorer) */}
+      {explorer?.topGames && explorer.topGames.length > 0 && onOpenMasterGamePgn && (
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between text-[11px] min-[900px]:text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] px-1">
+            <span>Master Games From Here</span>
+            <span className="text-[10px] font-normal normal-case">Click to study</span>
+          </div>
+          {masterGameErr && (
+            <div className="text-[11px] text-[#ff7769] px-1">{masterGameErr}</div>
+          )}
+          <div className="flex flex-col gap-1.5">
+            {explorer.topGames.map((gm: LichessMasterGameRef) => {
+              const resultLabel =
+                gm.winner === 'white' ? '1-0' : gm.winner === 'black' ? '0-1' : '½-½';
+              const isBusy = loadingGameId === gm.id;
+              return (
+                <button
+                  key={gm.id}
+                  type="button"
+                  disabled={Boolean(loadingGameId)}
+                  onClick={async () => {
+                    setLoadingGameId(gm.id);
+                    setMasterGameErr(null);
+                    const pgn = await fetchLichessMasterGamePgn(gm.id);
+                    setLoadingGameId(null);
+                    if (!pgn) {
+                      setMasterGameErr('Could not fetch this master game PGN right now.');
+                      return;
+                    }
+                    onOpenMasterGamePgn(pgn, currentPly);
+                  }}
+                  className="w-full text-left rounded-md min-[900px]:rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] px-3 py-2 transition flex items-center justify-between gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[var(--text-primary)] truncate">
+                      {gm.white}
+                      {gm.whiteRating ? ` (${gm.whiteRating})` : ''} vs {gm.black}
+                      {gm.blackRating ? ` (${gm.blackRating})` : ''}
+                    </div>
+                    <div className="text-[10px] text-[var(--text-muted)]">
+                      {gm.year ? `${gm.year} · ` : ''}
+                      Result {resultLabel} · Loads into Study PGNs
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#7fb2db]/15 text-[#7fb2db] border border-[#7fb2db]/35 text-[10px] font-bold shrink-0">
+                    {isBusy ? <Loader2 size={11} className="animate-spin" /> : <BookOpen size={11} />}
+                    {isBusy ? 'Loading...' : 'Study'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

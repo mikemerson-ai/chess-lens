@@ -61,6 +61,9 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [boardTheme, setBoardTheme] = useState<UserProfile['boardTheme']>(profile.boardTheme);
   const [enableLichessExplorer, setEnableLichessExplorer] = useState(profile.enableLichessExplorer);
   const [soundEnabled, setSoundEnabled] = useState(profile.soundEnabled);
+  const [showStartupGreeting, setShowStartupGreeting] = useState(
+    profile.showStartupGreeting !== false,
+  );
   const [schemePref, setSchemePref] = useState<ColorSchemePref>(readSchemePref);
   const [backupStatus, setBackupStatus] = useState<string | null>(null);
 
@@ -71,6 +74,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setBoardTheme(profile.boardTheme);
       setEnableLichessExplorer(profile.enableLichessExplorer);
       setSoundEnabled(profile.soundEnabled);
+      setShowStartupGreeting(profile.showStartupGreeting !== false);
       setSchemePref(readSchemePref());
       setBackupStatus(null);
     }
@@ -103,11 +107,13 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       .map((s) => s.trim())
       .filter(Boolean);
     onSaveProfile({
+      ...profile,
       usernames: names,
       defaultDepth,
       boardTheme,
       enableLichessExplorer,
       soundEnabled,
+      showStartupGreeting,
     });
     onClose();
   };
@@ -308,6 +314,21 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 type="checkbox"
                 checked={soundEnabled}
                 onChange={(e) => setSoundEnabled(e.target.checked)}
+                className="w-4 h-4 accent-[#81b64c] shrink-0"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-3 text-xs min-[900px]:text-sm cursor-pointer">
+              <div>
+                <div className="font-semibold">Startup Blunder Warmup</div>
+                <div className="text-[11px] min-[900px]:text-xs text-[var(--text-muted)]">
+                  Greet you on startup with your most costly due mistake to redo
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={showStartupGreeting}
+                onChange={(e) => setShowStartupGreeting(e.target.checked)}
                 className="w-4 h-4 accent-[#81b64c] shrink-0"
               />
             </label>

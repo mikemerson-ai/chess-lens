@@ -1,25 +1,85 @@
-import React, { useMemo, useState } from 'react';
-import { BookOpen, Search, Star, Trash2, Trophy, Upload } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { BookOpen, Loader2, RefreshCw, Search, Star, Trash2, Trophy, Upload } from 'lucide-react';
 import type { ChessGameRecord, GameCollection } from '../types/chess';
+import type { SyncGamesResult, SyncPlatform } from '../services/gameSync';
 
 interface LibraryViewProps {
   collection: GameCollection;
   games: ChessGameRecord[];
   activeGameId: string | null;
+  usernames?: string[];
   onSelectGame: (game: ChessGameRecord) => void;
   onDeleteGame: (id: string) => void;
   onOpenUpload: (collection: GameCollection) => void;
+  onSyncPlatform?: (
+    platform: SyncPlatform,
+    username: string,
+    limit: number,
+  ) => Promise<SyncGamesResult>;
 }
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
   collection,
   games,
   activeGameId,
+  usernames = [],
   onSelectGame,
   onDeleteGame,
   onOpenUpload,
+  onSyncPlatform,
 }) => {
   const [query, setQuery] = useState('');
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [platform, setPlatform] = useState<SyncPlatform>('chesscom');
+  const [syncUsername, setSyncUsername] = useState(usernames[0] || '');
+  const [syncLimit, setSyncLimit] = useState<number>(20);
+  const [syncLoading, setSyncLoading] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!syncUsername && usernames[0]) {
+      setSyncUsername(usernames[0]);
+    }
+  }, [usernames, syncUsername]);
+
+  const handleRunSync = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSyncPlatform || syncLoading) return;
+    setSyncLoading(true);
+    setSyncMessage(null);
+    try {
+      const res = await onSyncPlatform(platform, syncUsername, syncLimit);
+      if (res.totalFetched === 0) {
+        setSyncMessage({
+          kind: 'err',
+          text: `No standard chess games found for "${syncUsername.trim()}" on ${
+            platform === 'chesscom' ? 'Chess.com' : 'Lichess'
+          }.`,
+        });
+      } else if (res.newGames.length === 0) {
+        setSyncMessage({
+          kind: 'ok',
+          text: `Already up to date (${res.skippedDuplicates} recent game${
+            res.skippedDuplicates === 1 ? '' : 's'
+          } already in My Games).`,
+        });
+      } else {
+        setSyncMessage({
+          kind: 'ok',
+          text: `Imported ${res.newGames.length} new game${res.newGames.length === 1 ? '' : 's'}${
+            res.skippedDuplicates > 0 ? ` (${res.skippedDuplicates} duplicates skipped)` : ''
+          }.`,
+        });
+      }
+    } catch (err: any) {
+      setSyncMessage({
+        kind: 'err',
+        text: err?.message || 'Could not sync games right now.',
+      });
+    } finally {
+      setSyncLoading(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const list = games.filter((g) => g.collection === collection);
@@ -58,15 +118,115 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => onOpenUpload(collection)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-[900px]:px-3.5 min-[900px]:py-2 rounded-md min-[900px]:rounded-lg bg-[#81b64c] text-white text-xs min-[900px]:text-sm font-bold hover:brightness-105 shrink-0 cursor-pointer"
-          >
-            <Upload size={14} />
-            Upload PGN
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isMyGames && onSyncPlatform && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSyncOpen((prev) => !prev);
+                  setSyncMessage(null);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-[900px]:px-3 min-[900px]:py-2 rounded-md min-[900px]:rounded-lg border text-xs min-[900px]:text-sm font-bold transition cursor-pointer ${
+                  syncOpen
+                    ? 'border-[#26c2a3] bg-[#26c2a3]/18 text-[#4cd9bc]'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
+                }`}
+                title="Sync recent games from Chess.com or Lichess"
+              >
+                <RefreshCw size={13} className={syncLoading ? 'animate-spin' : ''} />
+                <span>Sync</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onOpenUpload(collection)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-[900px]:px-3.5 min-[900px]:py-2 rounded-md min-[900px]:rounded-lg bg-[#81b64c] text-white text-xs min-[900px]:text-sm font-bold hover:brightness-105 shrink-0 cursor-pointer"
+            >
+              <Upload size={14} />
+              Upload
+            </button>
+          </div>
         </div>
+
+        {/* Collapsible Chess.com / Lichess Sync Panel (My Games only) */}
+        {isMyGames && syncOpen && onSyncPlatform && (
+          <form
+            onSubmit={handleRunSync}
+            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 flex flex-col gap-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setPlatform('chesscom')}
+                  className={`px-2.5 py-1 rounded text-[11px] font-bold transition cursor-pointer ${
+                    platform === 'chesscom'
+                      ? 'bg-[#81b64c] text-white'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Chess.com
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlatform('lichess')}
+                  className={`px-2.5 py-1 rounded text-[11px] font-bold transition cursor-pointer ${
+                    platform === 'lichess'
+                      ? 'bg-[#81b64c] text-white'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Lichess
+                </button>
+              </div>
+              <select
+                value={syncLimit}
+                onChange={(e) => setSyncLimit(Number(e.target.value))}
+                aria-label="Number of recent games to sync"
+                className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)] focus:outline-none focus:border-[#81b64c]"
+              >
+                <option value={10}>Last 10</option>
+                <option value={20}>Last 20</option>
+                <option value={40}>Last 40</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={syncUsername}
+                onChange={(e) => setSyncUsername(e.target.value)}
+                placeholder={
+                  platform === 'chesscom' ? 'Chess.com username...' : 'Lichess username...'
+                }
+                disabled={syncLoading}
+                className="flex-1 min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#81b64c]"
+              />
+              <button
+                type="submit"
+                disabled={syncLoading || !syncUsername.trim()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#81b64c] text-white text-xs font-bold hover:brightness-105 disabled:opacity-50 shrink-0 cursor-pointer"
+              >
+                {syncLoading ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <RefreshCw size={13} />
+                )}
+                <span>{syncLoading ? 'Syncing...' : 'Fetch'}</span>
+              </button>
+            </div>
+
+            {syncMessage && (
+              <div
+                className={`text-[11px] leading-snug ${
+                  syncMessage.kind === 'ok' ? 'text-[#9ad162]' : 'text-[#ff7769]'
+                }`}
+              >
+                {syncMessage.text}
+              </div>
+            )}
+          </form>
+        )}
 
         {/* Search */}
         <div className="relative">

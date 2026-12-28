@@ -196,7 +196,30 @@ export interface UserProfile {
   enableLichessExplorer: boolean;
   soundEnabled: boolean;
   boardTheme: 'classic-green' | 'sage-paper' | 'walnut' | 'slate';
+  showStartupGreeting?: boolean;
   aiCoach?: AiCoachConfig;
+}
+
+export interface DrillSequenceStep {
+  plyOffset: number; // 0 = user's 1st move, 1 = opponent reply, 2 = user's 2nd move, ...
+  uci: string;
+  san: string;
+  from: string;
+  to: string;
+  fenBefore: string;
+  fenAfter: string;
+  isUserMove: boolean;
+}
+
+export interface StartupBlunderBrief {
+  topItems: CrossGameDrillItem[];
+  dueCount: number;
+  recurringMotif?: {
+    motif: MistakeMotif;
+    label: string;
+    count: number;
+    advice: string;
+  };
 }
 
 export interface MistakeDrillRecord {
@@ -317,12 +340,5 @@ export interface ImprovementSummary {
     userSide: SideColor;
   }[];
   commonMistakes: ThemePatternStat[];
-  weakestOpenings: {
-    opening: string;
-    eco: string;
-    games: number;
-    avgAccuracy: number;
-    earlyDeviations: number;
-  }[];
   actionPlan: string[];
 }

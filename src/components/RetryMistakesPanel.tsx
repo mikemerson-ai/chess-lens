@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   ExternalLink,
   Eye,
@@ -12,16 +13,24 @@ import type {
   AnalyzedMove,
   CrossGameDrillSession,
   MistakeDrillRecord,
+  MistakeMotif,
 } from '../types/chess';
+import { MASTER_EXAMPLES_BY_MOTIF } from '../data/masterExamples';
 import { ClassificationBadge } from './ClassificationBadge';
 import { FigurineSan } from './ChessPieces';
 import { formatEvalLabel } from '../engine/analyzer';
 import { getDrillItemId } from '../analytics/improvement';
 
 export interface DrillFeedback {
-  status: 'idle' | 'solved' | 'try-again' | 'revealed';
+  status: 'idle' | 'waiting-opponent' | 'solved' | 'try-again' | 'revealed';
   message: string;
   attemptedSan?: string;
+}
+
+export interface DrillStepProgress {
+  completedUserMoves: number;
+  totalUserMoves: number;
+  playedSans: string[];
 }
 
 interface RetryMistakesPanelProps {
@@ -30,6 +39,7 @@ interface RetryMistakesPanelProps {
   currentIdx: number;
   solvedKeys: Set<string>;
   feedback: DrillFeedback;
+  stepProgress?: DrillStepProgress;
   hintActive: boolean;
   crossGameSession?: CrossGameDrillSession | null;
   drillProgress?: Record<string, MistakeDrillRecord>;
@@ -39,6 +49,7 @@ interface RetryMistakesPanelProps {
   onResetDrill: () => void;
   onExitCrossGame?: () => void;
   onOpenSourceGame?: (gameId: string, ply: number) => void;
+  onStudyMasterMotif?: (motif: MistakeMotif) => void;
 }
 
 export const RetryMistakesPanel: React.FC<RetryMistakesPanelProps> = ({
@@ -47,6 +58,7 @@ export const RetryMistakesPanel: React.FC<RetryMistakesPanelProps> = ({
   currentIdx,
   solvedKeys,
   feedback,
+  stepProgress,
   hintActive,
   crossGameSession,
   drillProgress,
@@ -56,6 +68,7 @@ export const RetryMistakesPanel: React.FC<RetryMistakesPanelProps> = ({
   onResetDrill,
   onExitCrossGame,
   onOpenSourceGame,
+  onStudyMasterMotif,
 }) => {
   const isCrossGame = Boolean(crossGameSession && crossGameSession.items.length > 0);
   const totalCount = isCrossGame ? crossGameSession!.items.length : mistakes.length;
@@ -238,10 +251,70 @@ export const RetryMistakesPanel: React.FC<RetryMistakesPanelProps> = ({
           )}
         </div>
 
-        <p className="text-sm min-[900px]:text-base font-semibold m-0">
-          Play a stronger move for{' '}
-          <span className="capitalize text-[#81b64c]">{current.color}</span> directly on the board!
-        </p>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <p className="text-sm min-[900px]:text-base font-semibold m-0">
+            {stepProgress && stepProgress.totalUserMoves > 1 ? (
+              feedback.status === 'solved' ? (
+                <>
+                  Sequence solved for{' '}
+                  <span className="capitalize text-[#81b64c]">{current.color}</span>!
+                </>
+              ) : (
+                <>
+                  Find move{' '}
+                  <span className="text-[#81b64c]">
+                    {Math.min(stepProgress.completedUserMoves + 1, stepProgress.totalUserMoves)} of{' '}
+                    {stepProgress.totalUserMoves}
+                  </span>{' '}
+                  for <span className="capitalize text-[#81b64c]">{current.color}</span>
+                </>
+              )
+            ) : (
+              <>
+                Play a stronger move for{' '}
+                <span className="capitalize text-[#81b64c]">{current.color}</span> directly on the
+                board!
+              </>
+            )}
+          </p>
+          {stepProgress && stepProgress.totalUserMoves > 1 && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] min-[900px]:text-xs font-bold bg-[#26c2a3]/15 text-[#26c2a3] border border-[#26c2a3]/35">
+              {stepProgress.totalUserMoves}-Move Redo
+            </span>
+          )}
+        </div>
+
+        {/* Multi-move progress pills */}
+        {stepProgress && stepProgress.totalUserMoves > 1 && (
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center gap-1.5">
+              {Array.from({ length: stepProgress.totalUserMoves }).map((_, i) => {
+                const done = i < stepProgress.completedUserMoves || feedback.status === 'solved';
+                const active =
+                  !done &&
+                  i === stepProgress.completedUserMoves &&
+                  feedback.status !== 'revealed';
+                return (
+                  <div
+                    key={i}
+                    className={`h-1.5 flex-1 rounded-full transition-colors ${
+                      done
+                        ? 'bg-[#81b64c]'
+                        : active
+                          ? 'bg-[#26c2a3]'
+                          : 'bg-[var(--border-subtle)]'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+            {stepProgress.playedSans.length > 0 && (
+              <div className="text-[11px] min-[900px]:text-xs font-mono-chess text-[var(--text-secondary)]">
+                Line so far: <span className="text-[var(--text-primary)] font-semibold">{stepProgress.playedSans.join(' ')}</span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Feedback Banner */}
         {feedback.status !== 'idle' && (
@@ -251,7 +324,9 @@ export const RetryMistakesPanel: React.FC<RetryMistakesPanelProps> = ({
                 ? 'bg-[#81b64c]/15 border-[#81b64c]/50 text-[#9ad162]'
                 : feedback.status === 'try-again'
                   ? 'bg-[#e6912c]/15 border-[#e6912c]/50 text-[#f5b060]'
-                  : 'bg-[#5c8bb0]/15 border-[#5c8bb0]/50 text-[#96c4e6]'
+                  : feedback.status === 'waiting-opponent'
+                    ? 'bg-[#26c2a3]/15 border-[#26c2a3]/45 text-[#4cd9bc]'
+                    : 'bg-[#5c8bb0]/15 border-[#5c8bb0]/50 text-[#96c4e6]'
             }`}
           >
             <div className="font-bold mb-1">
@@ -259,7 +334,9 @@ export const RetryMistakesPanel: React.FC<RetryMistakesPanelProps> = ({
                 ? 'Nice find!'
                 : feedback.status === 'try-again'
                   ? `Not quite (${feedback.attemptedSan})`
-                  : 'Best Move Revealed'}
+                  : feedback.status === 'waiting-opponent'
+                    ? 'Good move — opponent replying...'
+                    : 'Best Move Revealed'}
             </div>
             <div className="text-prose">{feedback.message}</div>
           </div>
@@ -277,9 +354,41 @@ export const RetryMistakesPanel: React.FC<RetryMistakesPanelProps> = ({
           </div>
         )}
 
+        {/* Master Game Example matching this mistake's motif */}
+        {(feedback.status === 'solved' || feedback.status === 'revealed') &&
+          onStudyMasterMotif &&
+          current.motifs[0] &&
+          MASTER_EXAMPLES_BY_MOTIF[current.motifs[0]] && (() => {
+            const master = MASTER_EXAMPLES_BY_MOTIF[current.motifs[0]];
+            return (
+              <div className="rounded-md min-[900px]:rounded-lg bg-[#7fb2db]/10 border border-[#7fb2db]/35 p-3 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] min-[900px]:text-xs font-bold text-[#7fb2db] min-w-0">
+                    <BookOpen size={13} className="shrink-0" />
+                    <span className="truncate">
+                      Master Example · {master.players} ({master.year})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onStudyMasterMotif(master.motif)}
+                    className="px-2.5 py-1 rounded bg-[#7fb2db]/20 text-[#96c4e6] border border-[#7fb2db]/40 text-[10px] min-[900px]:text-xs font-bold hover:bg-[#7fb2db]/30 transition shrink-0 cursor-pointer"
+                  >
+                    Study Game
+                  </button>
+                </div>
+                <p className="text-[11px] text-[var(--text-secondary)] m-0 leading-relaxed">
+                  {master.lesson}
+                </p>
+              </div>
+            );
+          })()}
+
         {/* Action buttons */}
         <div className="flex flex-wrap gap-2 pt-1">
-          {feedback.status !== 'solved' && feedback.status !== 'revealed' && (
+          {feedback.status !== 'solved' &&
+            feedback.status !== 'revealed' &&
+            feedback.status !== 'waiting-opponent' && (
             <>
               <button
                 type="button"

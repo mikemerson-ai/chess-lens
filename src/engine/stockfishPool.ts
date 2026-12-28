@@ -264,6 +264,9 @@ export class StockfishWorker {
 /** Singleton live worker for interactive board analysis */
 let liveWorker: StockfishWorker | null = null;
 let liveAbort: AbortController | null = null;
+let quickWorker: StockfishWorker | null = null;
+let quickIdleTimer: ReturnType<typeof setTimeout> | null = null;
+const QUICK_WORKER_IDLE_MS = 45_000;
 
 export function stopLiveAnalysis() {
   if (liveAbort) {
@@ -271,6 +274,52 @@ export function stopLiveAnalysis() {
     liveAbort = null;
   }
   liveWorker?.stop();
+}
+
+function scheduleQuickWorkerCleanup() {
+  if (quickIdleTimer) clearTimeout(quickIdleTimer);
+  quickIdleTimer = setTimeout(() => {
+    if (quickWorker) {
+      quickWorker.terminate();
+      quickWorker = null;
+    }
+    quickIdleTimer = null;
+  }, QUICK_WORKER_IDLE_MS);
+}
+
+/**
+ * Fast one-shot single-line Stockfish evaluation for grounding "Why not [move]?" questions.
+ * Uses its own worker and auto-terminates when idle to protect mobile/iPad Safari memory.
+ */
+export async function quickEvaluateFen(
+  fen: string,
+  depth = 12,
+): Promise<EvalTaskResult | null> {
+  const terminal = checkTerminalPosition(fen);
+  if (terminal) return terminal;
+  if (quickIdleTimer) {
+    clearTimeout(quickIdleTimer);
+    quickIdleTimer = null;
+  }
+  if (!quickWorker) {
+    quickWorker = new StockfishWorker(16);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    return await quickWorker.evaluate(fen, {
+      depth,
+      multiPv: 1,
+      signal: controller.signal,
+    });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') return null;
+    console.warn('Quick Stockfish eval failed:', err);
+    return null;
+  } finally {
+    clearTimeout(timer);
+    scheduleQuickWorkerCleanup();
+  }
 }
 
 export async function runLiveAnalysis(

@@ -100,17 +100,26 @@ export function useOpeningDrill({
   }, [drill, activeGame, soundEnabled]);
 
   const startLineDrill = useCallback(
-    (side: SideColor) => {
+    (side: SideColor, options?: { fullGame?: boolean; startFromPly?: number }) => {
       if (!activeGame || activeGame.plies.length === 0) return;
-      const cap = activeGame.collection === 'study-pgns' ? 30 : 20;
-      const maxPlies = Math.min(activeGame.plies.length, cap);
+      const startIndex = Math.max(
+        0,
+        Math.min(activeGame.plies.length - 1, options?.startFromPly ?? 0),
+      );
+      const cap =
+        options?.fullGame || activeGame.collection === 'study-pgns'
+          ? activeGame.plies.length
+          : 20;
+      const maxPlies = Math.min(activeGame.plies.length, Math.max(startIndex + 1, cap));
       const userMovesTotal = activeGame.plies
-        .slice(0, maxPlies)
+        .slice(startIndex, maxPlies)
         .filter((p) => p.color === side).length;
       if (userMovesTotal === 0) return;
 
-      const firstPly = activeGame.plies[0];
+      const firstPly = activeGame.plies[startIndex];
+      const prevPly = startIndex > 0 ? activeGame.plies[startIndex - 1] : null;
       const waitingOpponent = firstPly.color !== side;
+      const isStudy = activeGame.collection === 'study-pgns';
 
       onOrientBoard(side);
       setDrill({
@@ -121,10 +130,10 @@ export function useOpeningDrill({
           activeGame.review?.openingName ||
           activeGame.headers.opening ||
           `${activeGame.headers.white} vs ${activeGame.headers.black}`,
-        stepIndex: 0,
+        stepIndex: startIndex,
         maxPlies,
-        fen: activeGame.startingFen,
-        lastMove: null,
+        fen: firstPly.fenBefore,
+        lastMove: prevPly ? { from: prevPly.from, to: prevPly.to } : null,
         hintActive: false,
         hadMissOnStep: false,
         userMovesTotal,
@@ -132,8 +141,11 @@ export function useOpeningDrill({
         userMovesCompleted: 0,
         status: waitingOpponent ? 'waiting-opponent' : 'prompt',
         message: waitingOpponent
-          ? 'Opponent is playing the opening move...'
-          : `Play ${side === 'white' ? 'White' : 'Black'}'s opening move from memory.`,
+          ? 'Opponent is playing the next move...'
+          : isStudy
+            ? `Guess ${side === 'white' ? 'White' : 'Black'}'s study move on the board.`
+            : `Play ${side === 'white' ? 'White' : 'Black'}'s opening move from memory.`,
+        coachNote: prevPly?.pgnComment,
       });
     },
     [activeGame, onOrientBoard],

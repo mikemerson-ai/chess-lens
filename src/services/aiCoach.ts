@@ -1,3 +1,6 @@
+import { Chess } from 'chessops/chess';
+import { makeFen, parseFen } from 'chessops/fen';
+import { makeSanAndPlay, parseSan } from 'chessops/san';
 import type {
   AiCoachConfig,
   AnalyzedMove,
@@ -6,76 +9,24 @@ import type {
   UserProfile,
 } from '../types/chess';
 import { formatEvalLabel } from '../engine/analyzer';
+import { quickEvaluateFen, type EvalTaskResult } from '../engine/stockfishPool';
 import { getCachedAiText, setCachedAiText } from '../storage/db';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
-
+const FALLBACK_MODELS = ['gemini-flash-latest', 'gemini-flash-lite-latest'] as const;
 const ENV_GEMINI_API_KEY = (import.meta.env.VITE_GEMINI_API_KEY || '').trim();
+const REQUEST_TIMEOUT_MS = 10_000;
 
-export const GEMINI_MODEL_PRESETS = [
-  {
-    id: 'gemini-flash-latest',
-    label: 'Gemini Flash Latest (Auto — Always Best Available)',
-  },
-  {
-    id: 'gemini-3.8-flash',
-    label: 'Gemini 3.8 Flash (Latest Pinned Fast)',
-  },
-  {
-    id: 'gemini-3.7-flash',
-    label: 'Gemini 3.7 Flash (Recent Stable Fast)',
-  },
-  {
-    id: 'gemini-3.6-flash',
-    label: 'Gemini 3.6 Flash (Stable Workhorse)',
-  },
-  {
-    id: 'gemini-flash-lite-latest',
-    label: 'Gemini Flash-Lite Latest (High-Throughput Auto)',
-  },
-  {
-    id: 'gemini-3.5-flash-lite',
-    label: 'Gemini 3.5 Flash-Lite (Ultra-Light & Lowest Cost)',
-  },
-] as const;
-
-// Ordered from best/latest Flash -> recent active Flash -> latest Flash-Lite -> additional
-// active Flash & Flash-Lite fallbacks. Placing gemini-flash-lite-latest right after the first
-// older Flash fallback ensures fast failover during heavy Flash traffic spikes without using
-// deprecated/phased-out models (e.g. gemini-2.5-flash).
-export const FLASH_FALLBACK_ORDER = [
-  'gemini-flash-latest',
-  'gemini-3.7-flash',
-  'gemini-flash-lite-latest',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-] as const;
-
-const REQUEST_TIMEOUT_MS = 8_000;
-const TRANSIENT_COOLDOWN_MS = 90_000;
-
-// Models that returned 404/retired are skipped for the rest of the session.
-const retiredModels = new Set<string>();
-// Models that returned 503/429/timeout are temporarily cooled down, then retried automatically.
-const transientCooldownUntil = new Map<string, number>();
-// Models that reject thinkingConfig (e.g. Gemini 3.5 Flash-Lite) skip it on future calls.
-const noThinkingConfigModels = new Set<string>();
-
-export function getEnvGeminiApiKey(): string {
-  return ENV_GEMINI_API_KEY;
+export interface CoachChatMessage {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  engineNote?: string;
 }
 
-export function isAiCoachReady(profile?: UserProfile): boolean {
-  return Boolean(ENV_GEMINI_API_KEY || profile?.aiCoach?.apiKey?.trim());
-}
-
-export function getMoveAiCacheKey(gameId: string, ply: number): string {
-  return `move:${gameId}:${ply}`;
-}
-
-export function getSummaryAiCacheKey(gameId: string, side: SideColor): string {
-  return `summary:${gameId}:${side}`;
+interface GeminiContentTurn {
+  role: 'user' | 'model';
+  parts: { text: string }[];
 }
 
 interface GeminiResponsePayload {
@@ -90,295 +41,16 @@ interface GeminiResponsePayload {
   };
 }
 
-type GeminiErrorKind = 'auth' | 'retired' | 'transient' | 'fatal';
-
-class GeminiHttpError extends Error {
-  status: number;
-  kind: GeminiErrorKind;
-
-  constructor(message: string, status: number, kind: GeminiErrorKind = 'fatal') {
-    super(message);
-    this.status = status;
-    this.kind = kind;
-  }
+export function isAiCoachReady(profile?: UserProfile): boolean {
+  return Boolean(ENV_GEMINI_API_KEY || profile?.aiCoach?.apiKey?.trim());
 }
 
-async function fetchWithTimeout(
-  url: string,
-  init: RequestInit,
-  timeoutMs = REQUEST_TIMEOUT_MS,
-): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } catch (err) {
-    const isAbort = err instanceof DOMException && err.name === 'AbortError';
-    const message = isAbort
-      ? 'Gemini request timed out under high traffic.'
-      : 'Network error contacting Gemini API.';
-    throw new GeminiHttpError(message, isAbort ? 504 : 503, 'transient');
-  } finally {
-    clearTimeout(timer);
-  }
+export function getMoveAiCacheKey(gameId: string, ply: number): string {
+  return `move:${gameId}:${ply}`;
 }
 
-async function callGeminiOnce(
-  apiKey: string,
-  model: string,
-  systemInstruction: string,
-  userPrompt: string,
-  maxOutputTokens: number,
-  disableThinking = true,
-): Promise<string> {
-  const cleanKey = apiKey.trim();
-  const cleanModel = (model || DEFAULT_GEMINI_MODEL).trim();
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    cleanModel,
-  )}:generateContent?key=${encodeURIComponent(cleanKey)}`;
-
-  const makeBody = (withThinkingConfig: boolean) => ({
-    system_instruction: {
-      parts: [{ text: systemInstruction }],
-    },
-    contents: [
-      {
-        role: 'user',
-        parts: [{ text: userPrompt }],
-      },
-    ],
-    generationConfig: {
-      temperature: 0.35,
-      maxOutputTokens,
-      ...(withThinkingConfig ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
-    },
-  });
-
-  const sendThinkingConfig = disableThinking && !noThinkingConfigModels.has(cleanModel);
-
-  let resp = await fetchWithTimeout(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(makeBody(sendThinkingConfig)),
-  });
-
-  // Graceful fallback if a selected model rejects thinkingConfig (some models return a generic
-  // 400 INVALID_ARGUMENT without mentioning "thinking" in the message).
-  if (resp.status === 400 && sendThinkingConfig) {
-    const errText = await resp.text().catch(() => '');
-    const msg = extractGeminiError(errText, resp.status);
-    const kind = classifyGeminiError(resp.status, msg);
-    if (kind === 'retired' || kind === 'auth') {
-      throw new GeminiHttpError(msg, resp.status, kind);
-    }
-    resp = await fetchWithTimeout(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(makeBody(false)),
-    });
-    if (resp.ok) {
-      noThinkingConfigModels.add(cleanModel);
-    }
-  }
-
-  if (!resp.ok) {
-    const raw = await resp.text().catch(() => '');
-    const msg = extractGeminiError(raw, resp.status);
-    throw new GeminiHttpError(msg, resp.status, classifyGeminiError(resp.status, msg));
-  }
-
-  const data = (await resp.json()) as GeminiResponsePayload;
-  const text = data.candidates?.[0]?.content?.parts
-    ?.map((p) => p.text || '')
-    .join('')
-    .trim();
-
-  if (!text) {
-    throw new GeminiHttpError('AI Coach returned an empty response.', 502, 'transient');
-  }
-  return text;
-}
-
-function classifyGeminiError(status: number, message: string): GeminiErrorKind {
-  const lower = message.toLowerCase();
-
-  if (status === 401 || status === 403) {
-    return 'auth';
-  }
-
-  if (status === 404) {
-    return 'retired';
-  }
-
-  if (
-    status === 429 ||
-    status === 500 ||
-    status === 502 ||
-    status === 503 ||
-    status === 504 ||
-    lower.includes('overloaded') ||
-    lower.includes('high demand') ||
-    lower.includes('temporarily unavailable') ||
-    lower.includes('service unavailable') ||
-    lower.includes('resource exhausted') ||
-    lower.includes('rate limit') ||
-    lower.includes('quota') ||
-    lower.includes('try again later') ||
-    lower.includes('deadline exceeded')
-  ) {
-    return 'transient';
-  }
-
-  if (
-    status === 400 &&
-    (lower.includes('not found') ||
-      lower.includes('deprecated') ||
-      lower.includes('no longer available') ||
-      lower.includes('not supported for generatecontent') ||
-      lower.includes('retired'))
-  ) {
-    return 'retired';
-  }
-
-  return 'fatal';
-}
-
-interface GeminiModelsListResponse {
-  models?: {
-    name?: string;
-    supportedGenerationMethods?: string[];
-  }[];
-}
-
-async function discoverFlashModels(apiKey: string): Promise<string[]> {
-  try {
-    const resp = await fetchWithTimeout(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey.trim())}`,
-      { method: 'GET' },
-      8_000,
-    );
-    if (!resp.ok) return [];
-    const data = (await resp.json()) as GeminiModelsListResponse;
-    const flashModels = (data.models || [])
-      .filter(
-        (m) =>
-          m.name &&
-          m.supportedGenerationMethods?.includes('generateContent') &&
-          m.name.toLowerCase().includes('flash'),
-      )
-      .map((m) => m.name!.replace(/^models\//, ''))
-      .filter(
-        (id) =>
-          !id.includes('embedding') &&
-          !id.includes('tts') &&
-          !id.includes('image') &&
-          !id.includes('omni') &&
-          !id.startsWith('gemini-2.5-flash') &&
-          !retiredModels.has(id),
-      );
-
-    // Prefer stable (non-preview/non-exp) and newest Flash models first
-    flashModels.sort((a, b) => {
-      const aStable = a.includes('preview') || a.includes('exp') ? 0 : 1;
-      const bStable = b.includes('preview') || b.includes('exp') ? 0 : 1;
-      if (aStable !== bStable) return bStable - aStable;
-      const aLite = a.includes('lite') ? 0 : 1;
-      const bLite = b.includes('lite') ? 0 : 1;
-      if (aLite !== bLite) return bLite - aLite;
-      return b.localeCompare(a, undefined, { numeric: true });
-    });
-    return flashModels;
-  } catch {
-    return [];
-  }
-}
-
-async function callGemini(
-  apiKey: string,
-  preferredModel: string,
-  systemInstruction: string,
-  userPrompt: string,
-  maxOutputTokens: number,
-  disableThinking = true,
-): Promise<{ text: string; modelUsed: string }> {
-  const now = Date.now();
-  const baseCandidates = Array.from(
-    new Set(
-      [preferredModel || DEFAULT_GEMINI_MODEL, ...FLASH_FALLBACK_ORDER].filter(
-        (m): m is string => Boolean(m && m.trim()) && !retiredModels.has(m),
-      ),
-    ),
-  );
-
-  // Try healthy models first; keep temporarily cooled-down models as a last pass
-  // so a brief traffic spike never permanently downgrades the session.
-  const readyCandidates: string[] = [];
-  const cooledDownCandidates: string[] = [];
-  for (const model of baseCandidates) {
-    const cooldownUntil = transientCooldownUntil.get(model) ?? 0;
-    if (cooldownUntil > now) {
-      cooledDownCandidates.push(model);
-    } else {
-      transientCooldownUntil.delete(model);
-      readyCandidates.push(model);
-    }
-  }
-  const candidates = [...readyCandidates, ...cooledDownCandidates];
-
-  let lastErr: unknown = null;
-  let sawTransientFailure = false;
-  const tried = new Set<string>();
-
-  const tryCandidate = async (candidate: string): Promise<{ text: string; modelUsed: string } | null> => {
-    tried.add(candidate);
-    try {
-      const text = await callGeminiOnce(
-        apiKey,
-        candidate,
-        systemInstruction,
-        userPrompt,
-        maxOutputTokens,
-        disableThinking,
-      );
-      transientCooldownUntil.delete(candidate);
-      return { text, modelUsed: candidate };
-    } catch (err) {
-      lastErr = err;
-      if (!(err instanceof GeminiHttpError)) {
-        throw err;
-      }
-      if (err.kind === 'auth' || err.kind === 'fatal') {
-        throw err;
-      }
-      if (err.kind === 'retired') {
-        retiredModels.add(candidate);
-        return null;
-      }
-      // Transient high-traffic / 503 / 429 / timeout: cool down briefly & fail over
-      sawTransientFailure = true;
-      transientCooldownUntil.set(candidate, Date.now() + TRANSIENT_COOLDOWN_MS);
-      return null;
-    }
-  };
-
-  for (const candidate of candidates) {
-    const result = await tryCandidate(candidate);
-    if (result) return result;
-  }
-
-  // Last-resort live discovery from the Gemini Models API if all known IDs were busy or retired
-  const discovered = (await discoverFlashModels(apiKey)).filter((id) => !tried.has(id)).slice(0, 2);
-  for (const candidate of discovered) {
-    const result = await tryCandidate(candidate);
-    if (result) return result;
-  }
-
-  if (sawTransientFailure) {
-    throw new Error(
-      'All Gemini Flash models are temporarily busy due to high traffic. Please try again in a moment.',
-    );
-  }
-  throw lastErr instanceof Error ? lastErr : new Error('No available Gemini Flash model found.');
+export function getSummaryAiCacheKey(gameId: string, side: SideColor): string {
+  return `summary:${gameId}:${side}`;
 }
 
 function extractGeminiError(raw: string, status: number): string {
@@ -390,23 +62,104 @@ function extractGeminiError(raw: string, status: number): string {
   }
   if (status === 401 || status === 403) return 'Invalid Google AI Studio API key.';
   if (status === 429) return 'Rate limit reached on your API key. Try again in a moment.';
-  if (status === 503) return 'Gemini model is temporarily overloaded due to high traffic.';
+  if (status === 503) return 'Gemini model is temporarily overloaded. Try again shortly.';
   return `Gemini API error (HTTP ${status}).`;
 }
 
-export async function testGeminiApiKey(
+async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+    throw new Error(
+      isAbort ? 'Gemini request timed out. Please try again.' : 'Network error contacting Gemini API.',
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callGeminiOnce(
   apiKey: string,
-  model = DEFAULT_GEMINI_MODEL,
+  model: string,
+  systemInstruction: string,
+  promptOrContents: string | GeminiContentTurn[],
+  maxOutputTokens: number,
 ): Promise<string> {
-  const { text } = await callGemini(
-    apiKey,
-    model,
-    'Reply with exactly "Ready" and nothing else.',
-    'Ping',
-    16,
-    true,
-  );
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    model.trim() || DEFAULT_GEMINI_MODEL,
+  )}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+
+  const contents: GeminiContentTurn[] =
+    typeof promptOrContents === 'string'
+      ? [{ role: 'user', parts: [{ text: promptOrContents }] }]
+      : promptOrContents;
+
+  const body = {
+    system_instruction: { parts: [{ text: systemInstruction }] },
+    contents,
+    generationConfig: {
+      temperature: 0.35,
+      maxOutputTokens,
+    },
+  };
+
+  const resp = await fetchWithTimeout(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  if (!resp.ok) {
+    const raw = await resp.text().catch(() => '');
+    const err = new Error(extractGeminiError(raw, resp.status)) as Error & { status?: number };
+    err.status = resp.status;
+    throw err;
+  }
+
+  const data = (await resp.json()) as GeminiResponsePayload;
+  const text = data.candidates?.[0]?.content?.parts
+    ?.map((p) => p.text || '')
+    .join('')
+    .trim();
+
+  if (!text) {
+    throw new Error('AI Coach returned an empty response.');
+  }
   return text;
+}
+
+async function callGemini(
+  apiKey: string,
+  preferredModel: string,
+  systemInstruction: string,
+  promptOrContents: string | GeminiContentTurn[],
+  maxOutputTokens: number,
+): Promise<{ text: string; modelUsed: string }> {
+  const candidates = Array.from(
+    new Set([preferredModel || DEFAULT_GEMINI_MODEL, ...FALLBACK_MODELS].filter(Boolean)),
+  );
+
+  let lastErr: unknown = null;
+  for (const model of candidates) {
+    try {
+      const text = await callGeminiOnce(
+        apiKey,
+        model,
+        systemInstruction,
+        promptOrContents,
+        maxOutputTokens,
+      );
+      return { text, modelUsed: model };
+    } catch (err: any) {
+      lastErr = err;
+      // Don't retry auth errors
+      if (err?.status === 401 || err?.status === 403) throw err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('AI Coach request failed.');
 }
 
 export async function explainMoveWithCoach(
@@ -417,14 +170,14 @@ export async function explainMoveWithCoach(
 ): Promise<string> {
   const apiKey = ENV_GEMINI_API_KEY || config?.apiKey?.trim() || '';
   if (!apiKey) throw new Error('Gemini API key is not configured.');
+
   const cacheKey = getMoveAiCacheKey(game.id, move.ply);
   if (!forceRefresh) {
     const cached = await getCachedAiText(cacheKey);
     if (cached?.text) return cached.text;
   }
 
-  const sideStats =
-    move.color === 'white' ? game.review?.white : game.review?.black;
+  const sideStats = move.color === 'white' ? game.review?.white : game.review?.black;
   const estRating = sideStats?.estimatedRating || 1300;
   const evalBefore = formatEvalLabel(move.evalBeforeCp, move.evalBeforeMate);
   const evalAfter = formatEvalLabel(move.evalAfterCp, move.evalAfterMate);
@@ -446,7 +199,7 @@ export async function explainMoveWithCoach(
     .join('\n');
 
   const model = config?.model?.trim() || DEFAULT_GEMINI_MODEL;
-  const { text, modelUsed } = await callGemini(apiKey, model, systemInstruction, userPrompt, 220, true);
+  const { text, modelUsed } = await callGemini(apiKey, model, systemInstruction, userPrompt, 220);
 
   await setCachedAiText({
     key: cacheKey,
@@ -510,7 +263,7 @@ export async function summarizeGameWithCoach(
     .join('\n');
 
   const model = config?.model?.trim() || DEFAULT_GEMINI_MODEL;
-  const { text, modelUsed } = await callGemini(apiKey, model, systemInstruction, userPrompt, 300, true);
+  const { text, modelUsed } = await callGemini(apiKey, model, systemInstruction, userPrompt, 300);
 
   await setCachedAiText({
     key: cacheKey,
@@ -521,4 +274,197 @@ export async function summarizeGameWithCoach(
   });
 
   return text;
+}
+
+/**
+ * Scan a user's natural-language question (e.g. "Why not Bxe6?" or "What if O-O?")
+ * for a legal SAN move from the given FEN so we can verify it with Stockfish first.
+ */
+function detectLegalSanInQuestion(
+  fen: string,
+  question: string,
+): { san: string; fenAfter: string } | null {
+  const setup = parseFen(fen);
+  if (setup.isErr) return null;
+  const posRes = Chess.fromSetup(setup.value);
+  if (posRes.isErr) return null;
+  const basePos = posRes.value;
+
+  const tokens = question.match(
+    /\b(O-O-O|O-O|[KQRBN][a-h]?[1-8]?x?[a-h][1-8][+#]?|[a-h]x[a-h][1-8](?:=[QRBN])?[+#]?|[a-h][1-8](?:=[QRBN])?[+#]?)\b/g,
+  );
+  if (!tokens) return null;
+
+  for (const raw of tokens) {
+    const cleaned = raw.replace(/[?!]+$/, '');
+    const move = parseSan(basePos, cleaned);
+    if (move) {
+      const clone = basePos.clone();
+      const san = makeSanAndPlay(clone, move);
+      return { san, fenAfter: makeFen(clone.toSetup()) };
+    }
+  }
+  return null;
+}
+
+export interface AskCoachParams {
+  game: ChessGameRecord;
+  activeMove: AnalyzedMove | null;
+  /** The base FEN of the current game ply (before any board exploration) */
+  baseFen: string;
+  /** If the user played exploratory move(s) on the board, pass the SANs and resulting FEN */
+  exploreSans?: string[];
+  exploreFen?: string;
+  liveEval?: EvalTaskResult | null;
+  history: CoachChatMessage[];
+  question: string;
+  config?: AiCoachConfig;
+}
+
+export async function askCoachQuestion({
+  game,
+  activeMove,
+  baseFen,
+  exploreSans,
+  exploreFen,
+  liveEval,
+  history,
+  question,
+  config,
+}: AskCoachParams): Promise<{ text: string; engineNote?: string }> {
+  const apiKey = ENV_GEMINI_API_KEY || config?.apiKey?.trim() || '';
+  if (!apiKey) throw new Error('Gemini API key is not configured.');
+
+  const sideToMove = baseFen.split(' ')[1] === 'b' ? 'Black' : 'White';
+  const estRating =
+    (activeMove?.color === 'white'
+      ? game.review?.white?.estimatedRating
+      : game.review?.black?.estimatedRating) || 1350;
+
+  let engineNote: string | undefined;
+  let candidateVerificationBlock = '';
+
+  // 1. If the user played move(s) directly on the board, verify that resulting position with Stockfish
+  if (exploreSans && exploreSans.length > 0 && exploreFen) {
+    const evalRes: EvalTaskResult | null =
+      liveEval && liveEval.fen === exploreFen ? liveEval : await quickEvaluateFen(exploreFen, 12);
+    const topLine = evalRes?.lines[0];
+    if (topLine) {
+      const evalLabel = formatEvalLabel(topLine.cp ?? 0, topLine.mate);
+      const replyPv = topLine.pvSan.slice(0, 5).join(' ');
+      const lineStr = exploreSans.join(' ');
+      candidateVerificationBlock = [
+        `User played candidate line on the board from base position: ${lineStr}`,
+        `Resulting FEN: ${exploreFen}`,
+        `Stockfish eval after ${lineStr}: ${evalLabel}`,
+        replyPv ? `Stockfish best continuation / refutation: ${replyPv}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      engineNote = `Stockfish verified ${lineStr}: ${evalLabel}${replyPv ? ` · ${replyPv}` : ''}`;
+    }
+  } else {
+    // 2. Otherwise check if the typed question mentions a legal SAN move (e.g. "Why not Bxe6?")
+    const checkFen =
+      activeMove && /\bwhy not\b|\binstead\b|\bwhat if\b|\bwhat about\b/i.test(question)
+        ? activeMove.fenBefore
+        : baseFen;
+    const detected = detectLegalSanInQuestion(checkFen, question);
+    if (detected) {
+      const matchedLine =
+        activeMove && checkFen === activeMove.fenBefore
+          ? activeMove.topLines.find((l) => l.pvSan[0] === detected.san)
+          : undefined;
+      if (matchedLine) {
+        const evalLabel = formatEvalLabel(matchedLine.cp ?? 0, matchedLine.mate);
+        const pv = matchedLine.pvSan.slice(0, 5).join(' ');
+        candidateVerificationBlock = `Candidate move asked about: ${detected.san} (precomputed Stockfish eval ${evalLabel}, line: ${pv})`;
+        engineNote = `Stockfish verified ${detected.san}: ${evalLabel} · ${pv}`;
+      } else {
+        const evalRes = await quickEvaluateFen(detected.fenAfter, 12);
+        const topLine = evalRes?.lines[0];
+        if (topLine) {
+          const evalLabel = formatEvalLabel(topLine.cp ?? 0, topLine.mate);
+          const replyPv = topLine.pvSan.slice(0, 5).join(' ');
+          candidateVerificationBlock = [
+            `Candidate move asked about: ${detected.san}`,
+            `FEN after ${detected.san}: ${detected.fenAfter}`,
+            `Stockfish eval after ${detected.san}: ${evalLabel}`,
+            replyPv ? `Stockfish best reply / refutation: ${replyPv}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
+          engineNote = `Stockfish verified ${detected.san}: ${evalLabel}${replyPv ? ` · ${replyPv}` : ''}`;
+        }
+      }
+    }
+  }
+
+  const contextLines: string[] = [
+    `Game: ${game.headers.white} vs ${game.headers.black} | Opening: ${game.review?.openingName || game.headers.opening || 'Unknown'} | Player level: ~${estRating} Elo`,
+    `Current position FEN: ${baseFen} (${sideToMove} to move)`,
+  ];
+
+  if (activeMove) {
+    const evalBefore = formatEvalLabel(activeMove.evalBeforeCp, activeMove.evalBeforeMate);
+    const evalAfter = formatEvalLabel(activeMove.evalAfterCp, activeMove.evalAfterMate);
+    const bestPv = activeMove.topLines[0]?.pvSan.slice(0, 5).join(' ') || activeMove.bestMoveSan;
+    const secondPv = activeMove.topLines[1]?.pvSan.slice(0, 4).join(' ');
+    const playedPv = activeMove.playedLine?.pvSan.slice(0, 5).join(' ');
+    contextLines.push(
+      `Last game move: ${activeMove.moveNumber}${activeMove.color === 'white' ? '.' : '...'} ${activeMove.san} (${activeMove.classification}, eval ${evalBefore} -> ${evalAfter}, phase: ${activeMove.phase})`,
+      `FEN before last move: ${activeMove.fenBefore}`,
+      `Stockfish #1 line from before last move: ${bestPv}`,
+      secondPv ? `Stockfish #2 line: ${secondPv}` : '',
+      playedPv ? `Best continuation after played move: ${playedPv}` : '',
+      activeMove.motifs.length > 0 ? `Detected motifs: ${activeMove.motifs.join(', ')}` : '',
+    );
+  } else if (liveEval && liveEval.fen === baseFen && liveEval.lines[0]) {
+    const l0 = liveEval.lines[0];
+    contextLines.push(
+      `Live Stockfish eval: ${formatEvalLabel(l0.cp ?? 0, l0.mate)} | Best line: ${l0.pvSan.slice(0, 5).join(' ')}`,
+    );
+  }
+
+  if (candidateVerificationBlock) {
+    contextLines.push('', candidateVerificationBlock);
+  }
+
+  const systemInstruction = [
+    "You are a concise, practical chess coach answering a student's question about a specific position.",
+    'Answer in 2-4 clear plain-English sentences. No markdown headers or bullet lists.',
+    'STRICT GROUNDING RULES to prevent hallucinations:',
+    '1. Never invent tactical lines or claim a move wins/loses material unless it is explicitly supported by the provided Stockfish lines or FEN.',
+    '2. When a verified Stockfish eval/refutation is provided for a candidate move, explain WHY that move works or fails using the exact Stockfish reply.',
+    '3. For strategic questions (plans, pawn structure, king safety, threats), refer only to pieces and pawns actually present in the FEN.',
+  ].join('\n');
+
+  const positionHeader = `[POSITION CONTEXT]\n${contextLines.filter(Boolean).join('\n')}\n\n`;
+
+  const recentHistory = history.slice(-6);
+  const contents: GeminiContentTurn[] = [];
+  for (let i = 0; i < recentHistory.length; i++) {
+    const msg = recentHistory[i];
+    contents.push({
+      role: msg.role,
+      parts: [{ text: i === 0 && msg.role === 'user' ? `${positionHeader}${msg.text}` : msg.text }],
+    });
+  }
+  contents.push({
+    role: 'user',
+    parts: [
+      {
+        text:
+          contents.length === 0
+            ? `${positionHeader}${question}`
+            : candidateVerificationBlock
+              ? `[UPDATED ENGINE CHECK]\n${candidateVerificationBlock}\n\n${question}`
+              : question,
+      },
+    ],
+  });
+
+  const model = config?.model?.trim() || DEFAULT_GEMINI_MODEL;
+  const { text } = await callGemini(apiKey, model, systemInstruction, contents, 280);
+  return { text, engineNote };
 }

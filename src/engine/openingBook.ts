@@ -260,9 +260,20 @@ export function isOfflineBookMove(fenBefore: string, moveUci: string): {
   };
 }
 
+export interface LichessMasterGameRef {
+  id: string;
+  white: string;
+  whiteRating?: number;
+  black: string;
+  blackRating?: number;
+  year?: number;
+  winner?: 'white' | 'black' | null;
+}
+
 export interface LichessExplorerResult {
   opening?: { eco: string; name: string };
   moves: BookMoveOption[];
+  topGames?: LichessMasterGameRef[];
   white: number;
   draws: number;
   black: number;
@@ -295,7 +306,7 @@ export async function fetchLichessExplorer(
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4500);
-    const url = `https://explorer.lichess.ovh/masters?fen=${encodeURIComponent(fen)}&topGames=0&recentGames=0&moves=8`;
+    const url = `https://explorer.lichess.ovh/masters?fen=${encodeURIComponent(fen)}&topGames=4&recentGames=0&moves=8`;
     const resp = await fetch(url, { signal: controller.signal });
     clearTimeout(timer);
 
@@ -303,12 +314,27 @@ export async function fetchLichessExplorer(
     const data = await resp.json();
     const total = (data.white || 0) + (data.draws || 0) + (data.black || 0);
 
+    const parseTopGames = (rawGames: any[]): LichessMasterGameRef[] =>
+      (rawGames || [])
+        .filter((g) => g?.id && g?.white?.name && g?.black?.name)
+        .slice(0, 4)
+        .map((g) => ({
+          id: String(g.id),
+          white: String(g.white.name),
+          whiteRating: typeof g.white.rating === 'number' ? g.white.rating : undefined,
+          black: String(g.black.name),
+          blackRating: typeof g.black.rating === 'number' ? g.black.rating : undefined,
+          year: typeof g.year === 'number' ? g.year : undefined,
+          winner: g.winner === 'white' || g.winner === 'black' ? g.winner : null,
+        }));
+
     let result: LichessExplorerResult = {
       opening: data.opening ? { eco: data.opening.eco, name: data.opening.name } : undefined,
       white: data.white || 0,
       draws: data.draws || 0,
       black: data.black || 0,
       source: 'lichess-masters',
+      topGames: parseTopGames(data.topGames),
       moves: (data.moves || []).map((m: any) => ({
         uci: m.uci,
         san: m.san,
@@ -355,6 +381,27 @@ export async function fetchLichessExplorer(
       await cacheSet(key, result).catch(() => {});
     }
     return result;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch the full PGN of a Master Game from Lichess Masters Explorer so the user
+ * can immediately study it in the Study PGNs workspace (with Guess the Move & Ask Coach Why).
+ */
+export async function fetchLichessMasterGamePgn(gameId: string): Promise<string | null> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const resp = await fetch(
+      `https://explorer.lichess.ovh/masters/pgn/${encodeURIComponent(gameId)}`,
+      { signal: controller.signal },
+    );
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    const text = (await resp.text()).trim();
+    return text.length > 10 ? text : null;
   } catch {
     return null;
   }

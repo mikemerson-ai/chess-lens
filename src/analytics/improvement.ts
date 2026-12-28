@@ -1,6 +1,8 @@
 import type {
+  AnalyzedMove,
   ChessGameRecord,
   CrossGameDrillItem,
+  DrillSequenceStep,
   ImprovementSummary,
   MistakeDrillRecord,
   MistakeMotif,
@@ -9,8 +11,10 @@ import type {
   PhaseGrade,
   SideColor,
   SkillDimensionStat,
+  StartupBlunderBrief,
   ThemePatternStat,
 } from '../types/chess';
+import { applyUciMove } from '../engine/pgnParser';
 
 export const MOTIF_META: Record<MistakeMotif, { label: string; advice: string }> = {
   'hanging-piece': {
@@ -227,6 +231,124 @@ export function buildCrossGameDrillQueue(
   return options?.limit ? pool.slice(0, options.limit) : pool;
 }
 
+/**
+ * Build a validated multi-move redo sequence from Stockfish's best PV (up to 3 user moves = 5 plies).
+ * Always ends on a user move (odd length: 1, 3, or 5 plies) and stops early if checkmate occurs.
+ */
+export function buildDrillSequence(move: AnalyzedMove): {
+  steps: DrillSequenceStep[];
+  totalUserMoves: number;
+} {
+  const bestLine = move.topLines[0];
+  const rawPv = bestLine?.pvUci?.length ? bestLine.pvUci : move.bestMoveUci ? [move.bestMoveUci] : [];
+  if (rawPv.length === 0) {
+    return { steps: [], totalUserMoves: 0 };
+  }
+
+  // Ask for up to 3 user moves (5 plies) on forced mates or major blunders (>= 20% win-prob loss),
+  // otherwise up to 2 user moves (3 plies).
+  const isHighImpact = bestLine?.mate !== undefined || move.winProbLoss >= 20;
+  const maxPlies = isHighImpact ? 5 : 3;
+
+  const validated: DrillSequenceStep[] = [];
+  let curFen = move.fenBefore;
+
+  for (let i = 0; i < Math.min(rawPv.length, maxPlies); i++) {
+    const uci = rawPv[i];
+    const applied = applyUciMove(curFen, uci);
+    if (!applied) break;
+    const isUserMove = i % 2 === 0;
+    validated.push({
+      plyOffset: i,
+      uci,
+      san: applied.san,
+      from: applied.from,
+      to: applied.to,
+      fenBefore: curFen,
+      fenAfter: applied.fen,
+      isUserMove,
+    });
+    curFen = applied.fen;
+    if (applied.san.endsWith('#')) {
+      break;
+    }
+  }
+
+  // Trim trailing opponent move so the puzzle always finishes on a user move
+  while (validated.length > 1 && !validated[validated.length - 1].isUserMove) {
+    validated.pop();
+  }
+
+  const totalUserMoves = validated.filter((s) => s.isUserMove).length;
+  return { steps: validated, totalUserMoves };
+}
+
+/**
+ * Computes the Startup Blunder Warmup brief from all due mistakes in "My Games".
+ * Returns null if there are no due unmastered mistakes to greet the user with.
+ */
+export function getStartupBlunderBrief(
+  allGames: ChessGameRecord[],
+  drillProgress: Record<string, MistakeDrillRecord>,
+): StartupBlunderBrief | null {
+  const now = Date.now();
+  const allCandidates = buildCrossGameDrillQueue(allGames, drillProgress, {
+    includeScheduled: true,
+  });
+  const dueItems = allCandidates.filter((item) => isDrillItemDue(item.drillRecord, now));
+  if (dueItems.length === 0) return null;
+
+  // Count motif frequencies across all personal mistakes to highlight recurring leaks
+  const motifCounts = new Map<MistakeMotif, number>();
+  for (const item of allCandidates) {
+    for (const m of item.move.motifs) {
+      motifCounts.set(m, (motifCounts.get(m) ?? 0) + 1);
+    }
+  }
+
+  const topBlunder = dueItems[0];
+  let recurringMotif: StartupBlunderBrief['recurringMotif'];
+
+  // Prefer a recurring motif from the top blunder itself (>= 2 occurrences)
+  for (const m of topBlunder.move.motifs) {
+    const count = motifCounts.get(m) ?? 0;
+    if (count >= 2 && (!recurringMotif || count > recurringMotif.count)) {
+      recurringMotif = {
+        motif: m,
+        label: MOTIF_META[m].label,
+        count,
+        advice: MOTIF_META[m].advice,
+      };
+    }
+  }
+
+  // Fallback to the #1 recurring motif overall if >= 2 occurrences
+  if (!recurringMotif) {
+    let bestMotif: MistakeMotif | null = null;
+    let bestCount = 1;
+    for (const [m, count] of motifCounts.entries()) {
+      if (count > bestCount) {
+        bestCount = count;
+        bestMotif = m;
+      }
+    }
+    if (bestMotif) {
+      recurringMotif = {
+        motif: bestMotif,
+        label: MOTIF_META[bestMotif].label,
+        count: bestCount,
+        advice: MOTIF_META[bestMotif].advice,
+      };
+    }
+  }
+
+  return {
+    topItems: dueItems.slice(0, 5),
+    dueCount: dueItems.length,
+    recurringMotif,
+  };
+}
+
 export function computeImprovementSummary(
   allGames: ChessGameRecord[],
   drillProgress: Record<string, MistakeDrillRecord> = {},
@@ -256,7 +378,6 @@ export function computeImprovementSummary(
       openingDiagnostics: [],
       timeline: [],
       commonMistakes: [],
-      weakestOpenings: [],
       actionPlan: [
         'Upload your PGN games under "My Games" and run Game Review to start tracking your accuracy, common mistakes, and improvement over time.',
       ],
@@ -302,10 +423,6 @@ export function computeImprovementSummary(
       masteredCount: number;
       examples: { gameId: string; gameTitle: string; ply: number; san: string }[];
     }
-  >();
-  const openingMap = new Map<
-    string,
-    { opening: string; eco: string; accs: number[]; earlyDeviations: number }
   >();
   const openingDiagMap = new Map<
     string,
@@ -473,25 +590,14 @@ export function computeImprovementSummary(
       if (gameResult === 'win') winningGamesConverted++;
     }
 
-    // Track performance by opening (aggregate + color-split diagnostics)
+    // Track performance by opening (color-split diagnostics)
     const opName = (review.openingName || game.headers.opening || 'Other Opening').split(':')[0].trim();
     const opEco = review.eco || game.headers.eco || '';
-    const opEntry = openingMap.get(opName) || {
-      opening: opName,
-      eco: opEco,
-      accs: [],
-      earlyDeviations: 0,
-    };
-    opEntry.accs.push(sideStats.accuracy);
     const hasEarlyDev = Boolean(
       review.firstDeviation &&
         review.firstDeviation.color === userSide &&
         review.firstDeviation.evalLoss >= 8,
     );
-    if (hasEarlyDev) {
-      opEntry.earlyDeviations++;
-    }
-    openingMap.set(opName, opEntry);
 
     const bucket = resolveOpeningBucket(game, userSide);
     const diagKey = `${bucket}::${opName}`;
@@ -571,17 +677,6 @@ export function computeImprovementSummary(
       masteredCount: data.masteredCount,
       exampleLinks: data.examples,
     }));
-
-  const weakestOpenings = Array.from(openingMap.values())
-    .map((o) => ({
-      opening: o.opening,
-      eco: o.eco,
-      games: o.accs.length,
-      avgAccuracy: Number((o.accs.reduce((s, v) => s + v, 0) / o.accs.length).toFixed(1)),
-      earlyDeviations: o.earlyDeviations,
-    }))
-    .sort((a, b) => a.avgAccuracy - b.avgAccuracy)
-    .slice(0, 6);
 
   const openingDiagnostics: OpeningDiagnosticStat[] = Array.from(openingDiagMap.values())
     .map((o) => {
@@ -750,11 +845,13 @@ export function computeImprovementSummary(
     actionPlan.push(
       `Early opening leak (${bucketLabel} · ${earlyLeakOpening.opening}): ${earlyLeakOpening.earlyCollapseLosses} of ${earlyLeakOpening.losses} loss${earlyLeakOpening.losses === 1 ? '' : 'es'} broke down before move 15. Review your first deviation before studying deeper middlegame theory.`,
     );
-  } else if (weakestOpenings.length > 0 && weakestOpenings[0].avgAccuracy < 78) {
-    const w = weakestOpenings[0];
-    actionPlan.push(
-      `Opening prep target: ${w.opening} (${w.avgAccuracy}% avg across ${w.games} game${w.games > 1 ? 's' : ''}). Open your games in this line and study the first deviation in the Openings tab.`,
-    );
+  } else {
+    const weakestDiag = [...openingDiagnostics].sort((a, b) => a.avgAccuracy - b.avgAccuracy)[0];
+    if (weakestDiag && weakestDiag.avgAccuracy < 78) {
+      actionPlan.push(
+        `Opening prep target: ${weakestDiag.opening} (${weakestDiag.avgAccuracy}% avg across ${weakestDiag.games} game${weakestDiag.games > 1 ? 's' : ''}). Open your games in this line and study the first deviation in the Openings tab.`,
+      );
+    }
   }
   if (actionPlan.length === 0) {
     actionPlan.push(
@@ -784,7 +881,6 @@ export function computeImprovementSummary(
     openingDiagnostics,
     timeline,
     commonMistakes,
-    weakestOpenings,
     actionPlan,
   };
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -12,9 +12,11 @@ import {
   ChevronsRight,
   Copy,
   Download,
+  Gamepad2,
   Lightbulb,
   List,
   Loader2,
+  MessageCircleQuestion,
   Pause,
   Play,
   PlusSquare,
@@ -37,6 +39,7 @@ import type {
   MistakeMotif,
   MoveClassification,
   SideColor,
+  StartupBlunderBrief,
   UserProfile,
 } from './types/chess';
 import {
@@ -63,34 +66,66 @@ import {
   saveProfile,
 } from './storage/db';
 import {
+  askCoachQuestion,
   explainMoveWithCoach,
   getMoveAiCacheKey,
   isAiCoachReady,
+  type CoachChatMessage,
 } from './services/aiCoach';
+import {
+  syncRecentGamesFromPlatform,
+  type SyncGamesResult,
+  type SyncPlatform,
+} from './services/gameSync';
 import {
   MOTIF_META,
   buildCrossGameDrillQueue,
+  buildDrillSequence,
   computeNextDrillRecord,
   getDrillItemId,
+  getStartupBlunderBrief,
 } from './analytics/improvement';
 import { SAMPLE_MY_GAME_PGN, SAMPLE_STUDY_PGN } from './data/sampleGames';
+import { MASTER_EXAMPLES_BY_MOTIF } from './data/masterExamples';
 import { playChessSound } from './utils/sounds';
 import { CLASSIFICATION_MAP } from './utils/classificationMeta';
 import { ChessBoard, type BoardArrow } from './components/ChessBoard';
 import { EvalBar } from './components/EvalBar';
 import { ClassificationBadge } from './components/ClassificationBadge';
 import { FigurineSan } from './components/ChessPieces';
-import { GameScorecard } from './components/GameScorecard';
 import { TurningPointCard } from './components/TurningPointCard';
 import { RetryMistakesPanel, type DrillFeedback } from './components/RetryMistakesPanel';
 import { OpeningsPanel } from './components/OpeningsPanel';
-import { UploadPgnDialog } from './components/UploadPgnDialog';
-import { SettingsDialog } from './components/SettingsDialog';
+import { AskCoachChat } from './components/AskCoachChat';
+import {
+  FreePlayPanel,
+  buildFreePlayPgn,
+  createInitialFreePlayState,
+  getFreePlayActiveFen,
+  getFreePlayLastMove,
+  type FreePlayState,
+} from './components/FreePlayPanel';
 import { LibraryView } from './components/LibraryView';
-import { ImprovementView } from './components/ImprovementView';
 import { useOpeningDrill } from './hooks/useOpeningDrill';
 
-type TopNavTab = 'analysis' | 'my-games' | 'study-pgns' | 'improvement';
+// Lazy-load heavier secondary views & modal dialogs to keep initial mobile bundle lean
+const GameScorecard = lazy(() =>
+  import('./components/GameScorecard').then((m) => ({ default: m.GameScorecard })),
+);
+const ImprovementView = lazy(() =>
+  import('./components/ImprovementView').then((m) => ({ default: m.ImprovementView })),
+);
+const UploadPgnDialog = lazy(() =>
+  import('./components/UploadPgnDialog').then((m) => ({ default: m.UploadPgnDialog })),
+);
+const SettingsDialog = lazy(() =>
+  import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })),
+);
+const StartupBlunderDialog = lazy(() =>
+  import('./components/StartupBlunderDialog').then((m) => ({ default: m.StartupBlunderDialog })),
+);
+
+type TopNavTab = 'analysis' | 'free-play' | 'my-games' | 'study-pgns' | 'improvement';
 type WorkspaceSubTab = 'moves' | 'turning-points' | 'retry' | 'openings' | 'info';
 type TurningPointFilter = 'all' | 'positive' | 'negative' | 'variation';
 
@@ -117,6 +152,10 @@ export function App() {
   // Free variation exploration on main board
   const [explore, setExplore] = useState<ExploreState | null>(null);
 
+  // Dedicated Free Play board state (with optional move recording)
+  const [freePlay, setFreePlay] = useState<FreePlayState>(() => createInitialFreePlayState());
+  const isFreePlayMode = topTab === 'free-play';
+
   // Live Stockfish Analysis toggle
   const [liveAnalysisOn, setLiveAnalysisOn] = useState(false);
   const [liveEval, setLiveEval] = useState<EvalTaskResult | null>(null);
@@ -134,6 +173,7 @@ export function App() {
   // Retry Mistakes & Cross-Game Mistake Trainer state
   const [drillProgress, setDrillProgress] = useState<Record<string, MistakeDrillRecord>>({});
   const [crossGameDrill, setCrossGameDrill] = useState<CrossGameDrillSession | null>(null);
+  const [crossGameReturnTab, setCrossGameReturnTab] = useState<'improvement' | 'analysis'>('improvement');
   const [drillIdx, setDrillIdx] = useState(0);
   const [drillSolved, setDrillSolved] = useState<Set<string>>(new Set());
   const [drillFeedback, setDrillFeedback] = useState<DrillFeedback>({ status: 'idle', message: '' });
@@ -141,11 +181,24 @@ export function App() {
   const [drillHadMiss, setDrillHadMiss] = useState(false);
   const [drillPreviewFen, setDrillPreviewFen] = useState<string | null>(null);
   const [drillLastMove, setDrillLastMove] = useState<{ from: string; to: string } | null>(null);
+  const [drillStepIdx, setDrillStepIdx] = useState(0);
+  const [drillPlayedSans, setDrillPlayedSans] = useState<string[]>([]);
+
+  // Startup Blunder Warmup Greeting
+  const [startupGreetingOpen, setStartupGreetingOpen] = useState(false);
+  const [startupBrief, setStartupBrief] = useState<StartupBlunderBrief | null>(null);
+  const startupGreetingCheckedRef = useRef(false);
 
   // Optional BYOK AI Move Explanation state (auto-enabled when Google AI key is saved)
   const [moveAiText, setMoveAiText] = useState<string | null>(null);
   const [moveAiLoading, setMoveAiLoading] = useState(false);
   const [moveAiError, setMoveAiError] = useState<string | null>(null);
+
+  // Interactive "Ask Coach Why" multi-turn chat (grounded in FEN + Stockfish)
+  const [coachChatOpen, setCoachChatOpen] = useState(false);
+  const [coachChatMessages, setCoachChatMessages] = useState<CoachChatMessage[]>([]);
+  const [coachChatLoading, setCoachChatLoading] = useState(false);
+  const [coachChatError, setCoachChatError] = useState<string | null>(null);
 
   // Dialogs & Mobile Sheet
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -190,6 +243,17 @@ export function App() {
       }
       return null;
     });
+
+    if (!startupGreetingCheckedRef.current) {
+      startupGreetingCheckedRef.current = true;
+      if (loadedProfile.showStartupGreeting !== false) {
+        const brief = getStartupBlunderBrief(loadedGames, loadedDrill);
+        if (brief) {
+          setStartupBrief(brief);
+          setStartupGreetingOpen(true);
+        }
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -219,6 +283,15 @@ export function App() {
 
   const isOpeningDrillMode =
     topTab === 'analysis' && sidebarMode === 'workspace' && Boolean(openingDrill);
+
+  // Sync board ply to the last reached study move when exiting Interactive Study
+  const handleExitOpeningDrill = useCallback(() => {
+    if (openingDrill && openingDrill.mode === 'line' && activeGame) {
+      const reachedPly = Math.max(0, Math.min(activeGame.plies.length, openingDrill.stepIndex));
+      setCurrentPly(reachedPly);
+    }
+    stopOpeningDrill();
+  }, [openingDrill, activeGame, stopOpeningDrill]);
 
   // Sync drill mistakes list for active game
   const drillMistakes = useMemo<AnalyzedMove[]>(() => {
@@ -259,6 +332,42 @@ export function App() {
 
   const currentDrillGameId = currentCrossGameItem ? currentCrossGameItem.gameId : activeGame?.id || null;
 
+  // Multi-move redo sequence for the active drill puzzle
+  const currentDrillSequence = useMemo(
+    () => (currentDrillMove ? buildDrillSequence(currentDrillMove) : { steps: [], totalUserMoves: 0 }),
+    [currentDrillMove],
+  );
+
+  const currentExpectedDrillStep =
+    currentDrillSequence.steps[drillStepIdx] || currentDrillSequence.steps[0] || null;
+
+  // Auto-play opponent's best reply during multi-move Redo
+  useEffect(() => {
+    if (!isDrillMode || drillFeedback.status !== 'waiting-opponent') return;
+    const oppStep = currentDrillSequence.steps[drillStepIdx];
+    if (!oppStep || oppStep.isUserMove) return;
+
+    const timer = setTimeout(() => {
+      if (profile.soundEnabled) {
+        playChessSound(
+          oppStep.san.includes('+') || oppStep.san.includes('#')
+            ? 'check'
+            : oppStep.san.includes('x')
+              ? 'capture'
+              : 'move',
+        );
+      }
+      setDrillPreviewFen(oppStep.fenAfter);
+      setDrillLastMove({ from: oppStep.from, to: oppStep.to });
+      setDrillStepIdx((prev) => prev + 1);
+      setDrillPlayedSans((prev) => [...prev, oppStep.san]);
+      setDrillHint(false);
+      setDrillFeedback({ status: 'idle', message: '' });
+    }, 450);
+
+    return () => clearTimeout(timer);
+  }, [isDrillMode, drillFeedback.status, drillStepIdx, currentDrillSequence, profile.soundEnabled]);
+
   // Determine active FEN displayed on the main board
   const activePlyData = useMemo(() => {
     if (!activeGame || currentPly <= 0) return null;
@@ -297,21 +406,103 @@ export function App() {
     const targetPly = activeAnalyzedMove.ply;
     setMoveAiLoading(true);
     setMoveAiError(null);
+    setCoachChatLoading(true);
+    setCoachChatError(null);
     try {
       const text = await explainMoveWithCoach(activeGame, activeAnalyzedMove, profile.aiCoach);
       if (activeGameId === targetGameId && currentPly === targetPly) {
         setMoveAiText(text);
+        setCoachChatMessages((prev) => [
+          ...prev,
+          {
+            id: `u-exp-${Date.now()}`,
+            role: 'user',
+            text: `Explain ${activeAnalyzedMove.moveNumber}${activeAnalyzedMove.color === 'white' ? '.' : '...'} ${activeAnalyzedMove.san}`,
+          },
+          {
+            id: `m-exp-${Date.now()}`,
+            role: 'model',
+            text,
+          },
+        ]);
       }
     } catch (err: any) {
       if (activeGameId === targetGameId && currentPly === targetPly) {
-        setMoveAiError(err?.message || 'AI Coach explanation failed.');
+        const msg = err?.message || 'AI Coach explanation failed.';
+        setMoveAiError(msg);
+        setCoachChatError(msg);
       }
     } finally {
       setMoveAiLoading(false);
+      setCoachChatLoading(false);
     }
   }, [activeGame, activeAnalyzedMove, profile.aiCoach, activeGameId, currentPly]);
 
+  // Reset Ask Coach chat when switching games or stepping to a new game ply
+  // (intentionally preserves chat while exploring candidate moves from the same ply)
+  useEffect(() => {
+    setCoachChatMessages([]);
+    setCoachChatError(null);
+    setCoachChatLoading(false);
+  }, [activeGame?.id, currentPly]);
+
+  const handleAskCoach = useCallback(
+    async (question: string) => {
+      if (!activeGame) return;
+      const trimmed = question.trim();
+      if (!trimmed) return;
+
+      const userMsg: CoachChatMessage = {
+        id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'user',
+        text: trimmed,
+      };
+      const priorHistory = coachChatMessages;
+      setCoachChatMessages((prev) => [...prev, userMsg]);
+      setCoachChatLoading(true);
+      setCoachChatError(null);
+
+      try {
+        const baseFen = openingDrill
+          ? openingDrill.fen
+          : activePlyData?.fenAfter || activeGame.startingFen;
+        const exploreSans =
+          explore && explore.index > 0 ? explore.sans.slice(0, explore.index) : undefined;
+        const exploreFen =
+          explore && explore.index > 0 ? explore.fens[explore.index] : undefined;
+
+        const { text, engineNote } = await askCoachQuestion({
+          game: activeGame,
+          activeMove: openingDrill ? null : activeAnalyzedMove,
+          baseFen,
+          exploreSans,
+          exploreFen,
+          liveEval,
+          history: priorHistory,
+          question: trimmed,
+          config: profile.aiCoach,
+        });
+
+        const modelMsg: CoachChatMessage = {
+          id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'model',
+          text,
+          engineNote,
+        };
+        setCoachChatMessages((prev) => [...prev, modelMsg]);
+      } catch (err: any) {
+        setCoachChatError(err?.message || 'AI Coach could not answer right now.');
+      } finally {
+        setCoachChatLoading(false);
+      }
+    },
+    [activeGame, activePlyData, activeAnalyzedMove, openingDrill, explore, liveEval, coachChatMessages, profile.aiCoach],
+  );
+
   const displayedFen = useMemo(() => {
+    if (isFreePlayMode) {
+      return getFreePlayActiveFen(freePlay);
+    }
     if (isOpeningDrillMode && openingDrill) {
       return openingDrill.fen;
     }
@@ -324,11 +515,11 @@ export function App() {
     }
     if (currentPly <= 0) return activeGame.startingFen;
     return activeGame.plies[currentPly - 1]?.fenAfter || activeGame.startingFen;
-  }, [activeGame, isOpeningDrillMode, openingDrill, isDrillMode, currentDrillMove, drillPreviewFen, explore, currentPly]);
+  }, [isFreePlayMode, freePlay, activeGame, isOpeningDrillMode, openingDrill, isDrillMode, currentDrillMove, drillPreviewFen, explore, currentPly]);
 
   // Trigger live Stockfish analysis when toggled ON (never during Drill quiz before answer!)
   useEffect(() => {
-    if (!liveAnalysisOn || !activeGame || isDrillMode || isOpeningDrillMode) {
+    if (!liveAnalysisOn || (!activeGame && !isFreePlayMode) || isDrillMode || isOpeningDrillMode) {
       stopLiveAnalysis();
       setLiveAnalyzing(false);
       return;
@@ -458,6 +649,8 @@ export function App() {
       setDrillHadMiss(false);
       setDrillPreviewFen(null);
       setDrillLastMove(null);
+      setDrillStepIdx(0);
+      setDrillPlayedSans([]);
       setBoardOrientation(game.userSide === 'black' ? 'black' : 'white');
     },
     [],
@@ -487,6 +680,8 @@ export function App() {
       setDrillHadMiss(false);
       setDrillPreviewFen(null);
       setDrillLastMove(null);
+      setDrillStepIdx(0);
+      setDrillPlayedSans([]);
       setMobileSheetOpen(false);
       if (crossGameDrill && crossGameDrill.items[clamped]) {
         setBoardOrientation(crossGameDrill.items[clamped].move.color);
@@ -497,22 +692,34 @@ export function App() {
 
   const revealCurrentDrillAnswer = useCallback(() => {
     if (!currentDrillMove || !currentDrillGameId) return;
-    const applied = applyUciMove(currentDrillMove.fenBefore, currentDrillMove.bestMoveUci);
-    if (applied) {
-      setDrillPreviewFen(applied.fen);
-      setDrillLastMove({ from: applied.from, to: applied.to });
+    const step = currentExpectedDrillStep;
+    if (step) {
+      setDrillPreviewFen(step.fenAfter);
+      setDrillLastMove({ from: step.from, to: step.to });
+    } else {
+      const applied = applyUciMove(currentDrillMove.fenBefore, currentDrillMove.bestMoveUci);
+      if (applied) {
+        setDrillPreviewFen(applied.fen);
+        setDrillLastMove({ from: applied.from, to: applied.to });
+      }
     }
     setDrillHint(false);
+    const revealedSan = step?.san || currentDrillMove.bestMoveSan;
     setDrillFeedback({
       status: 'revealed',
-      message: `${currentDrillMove.bestMoveSan} was Stockfish's best move. ${currentDrillMove.commentary}`,
+      message:
+        drillStepIdx > 0
+          ? `${revealedSan} was Stockfish's best follow-up. ${currentDrillMove.commentary}`
+          : `${revealedSan} was Stockfish's best move. ${currentDrillMove.commentary}`,
     });
     persistDrillOutcome(currentDrillGameId, currentDrillMove.ply, 'revealed');
-  }, [currentDrillMove, currentDrillGameId, persistDrillOutcome]);
+  }, [currentDrillMove, currentDrillGameId, currentExpectedDrillStep, drillStepIdx, persistDrillOutcome]);
 
-  const launchCrossGameSession = useCallback((session: CrossGameDrillSession) => {
-    if (session.items.length === 0) return;
-    setCrossGameDrill(session);
+  const launchCrossGameSession = useCallback(
+    (session: CrossGameDrillSession, returnTab: 'improvement' | 'analysis' = 'improvement') => {
+      if (session.items.length === 0) return;
+      setCrossGameReturnTab(returnTab);
+      setCrossGameDrill(session);
     setTopTab('analysis');
     setSidebarMode('workspace');
     setSubTab('retry');
@@ -526,6 +733,8 @@ export function App() {
     setDrillHadMiss(false);
     setDrillPreviewFen(null);
     setDrillLastMove(null);
+    setDrillStepIdx(0);
+    setDrillPlayedSans([]);
     setBoardOrientation(session.items[0].move.color);
   }, []);
 
@@ -556,9 +765,9 @@ export function App() {
   const handleExitCrossGameDrill = useCallback(() => {
     setCrossGameDrill(null);
     setSubTab('moves');
-    setTopTab('improvement');
+    setTopTab(crossGameReturnTab);
     setMobileSheetOpen(false);
-  }, []);
+  }, [crossGameReturnTab]);
 
   // Import newly uploaded PGN games
   const handleImportGames = async (imported: ChessGameRecord[]) => {
@@ -568,6 +777,87 @@ export function App() {
       handleSelectGame(imported[0], 0);
     }
   };
+
+  // Sync recent games from Chess.com or Lichess (auto-deduped & remembers username)
+  const handleSyncPlatformGames = useCallback(
+    async (
+      platform: SyncPlatform,
+      username: string,
+      limit: number,
+    ): Promise<SyncGamesResult> => {
+      const res = await syncRecentGamesFromPlatform(
+        platform,
+        username,
+        games,
+        profile.usernames,
+        limit,
+      );
+
+      // Remember synced username in profile if not already listed
+      const cleanUser = username.trim();
+      if (
+        cleanUser &&
+        !profile.usernames.some((u) => u.toLowerCase() === cleanUser.toLowerCase())
+      ) {
+        const updatedProfile: UserProfile = {
+          ...profile,
+          usernames: [cleanUser, ...profile.usernames],
+        };
+        setProfile(updatedProfile);
+        saveProfile(updatedProfile).catch((err) =>
+          console.error('Failed to save synced username:', err),
+        );
+      }
+
+      if (res.newGames.length > 0) {
+        await saveGamesBatch(res.newGames);
+        setGames((prev) => [...res.newGames, ...prev]);
+      }
+      return res;
+    },
+    [games, profile],
+  );
+
+  // Load a Master Game PGN into Study PGNs (deduped) and jump to the focus ply
+  const handleOpenMasterGamePgn = useCallback(
+    async (pgn: string, focusPly = 0, preferredSide?: SideColor) => {
+      const parsed = parsePgnDocuments(pgn, 'study-pgns', []);
+      const game = parsed[0];
+      if (!game) return;
+
+      const existing = games.find(
+        (g) =>
+          g.collection === 'study-pgns' &&
+          g.headers.white === game.headers.white &&
+          g.headers.black === game.headers.black &&
+          g.headers.date === game.headers.date,
+      );
+
+      let target = existing;
+      if (!target) {
+        if (preferredSide) game.userSide = preferredSide;
+        await saveGame(game);
+        setGames((prev) => [game, ...prev]);
+        target = game;
+      }
+
+      const clampedPly = Math.max(0, Math.min(target.plies.length, focusPly));
+      handleSelectGame(target, clampedPly);
+      if (preferredSide) {
+        setBoardOrientation(preferredSide);
+      }
+    },
+    [games, handleSelectGame],
+  );
+
+  const handleStudyMasterMotif = useCallback(
+    (motif: MistakeMotif) => {
+      const example = MASTER_EXAMPLES_BY_MOTIF[motif];
+      if (!example) return;
+      handleOpenMasterGamePgn(example.pgn, example.focusPly, example.sideToStudy);
+    },
+    [handleOpenMasterGamePgn],
+  );
 
   // Delete game
   const handleDeleteGame = async (id: string) => {
@@ -638,6 +928,8 @@ export function App() {
       setDrillHadMiss(false);
       setDrillPreviewFen(null);
       setDrillLastMove(null);
+      setDrillStepIdx(0);
+      setDrillPlayedSans([]);
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
         console.error('Review failed:', err);
@@ -647,47 +939,198 @@ export function App() {
     }
   };
 
-  // Handle interactive moves played on the main board (Opening Drill, Mistake Drill, OR Free Exploration)
+  // Free Play helpers
+  const handleFreePlayToggleRecord = useCallback((record: boolean) => {
+    setFreePlay((prev) => {
+      const currentFen = getFreePlayActiveFen(prev);
+      const currentLast = getFreePlayLastMove(prev);
+      if (record) {
+        return {
+          ...prev,
+          recordMoves: true,
+          startingFen: currentFen,
+          fens: [currentFen],
+          sans: [],
+          ucis: [],
+          index: 0,
+        };
+      }
+      return {
+        ...prev,
+        recordMoves: false,
+        scratchStack: [{ fen: currentFen, lastMove: currentLast }],
+      };
+    });
+  }, []);
+
+  const handleFreePlayUndo = useCallback(() => {
+    setFreePlay((prev) => {
+      if (prev.recordMoves) {
+        if (prev.index <= 0) return prev;
+        return { ...prev, index: prev.index - 1 };
+      }
+      if (prev.scratchStack.length <= 1) return prev;
+      return { ...prev, scratchStack: prev.scratchStack.slice(0, -1) };
+    });
+  }, []);
+
+  const handleFreePlayReset = useCallback(() => {
+    setFreePlay((prev) => createInitialFreePlayState(undefined, prev.recordMoves));
+  }, []);
+
+  const handleFreePlayLoadFromGame = useCallback(() => {
+    if (!activeGame) return;
+    const baseFen =
+      explore && explore.index > 0
+        ? explore.fens[explore.index]
+        : currentPly > 0
+          ? activeGame.plies[currentPly - 1]?.fenAfter || activeGame.startingFen
+          : activeGame.startingFen;
+    setFreePlay((prev) => createInitialFreePlayState(baseFen, prev.recordMoves));
+  }, [activeGame, explore, currentPly]);
+
+  const handleFreePlaySaveGame = useCallback(
+    async (collection: GameCollection) => {
+      if (!freePlay.recordMoves || freePlay.sans.length === 0) return;
+      const pgn = buildFreePlayPgn(freePlay);
+      const parsed = parsePgnDocuments(pgn, collection, profile.usernames);
+      const game = parsed[0];
+      if (!game) return;
+      await saveGame(game);
+      setGames((prev) => [game, ...prev]);
+    },
+    [freePlay, profile.usernames],
+  );
+
+  // Handle interactive moves played on the main board (Free Play, Opening Drill, Mistake Drill, OR Free Exploration)
   const handleBoardMove = (uci: string) => {
+    // -1. Dedicated Free Play Board (with optional move recording)
+    if (isFreePlayMode) {
+      const currentFen = getFreePlayActiveFen(freePlay);
+      const applied = applyUciMove(currentFen, uci);
+      if (!applied) return;
+      if (profile.soundEnabled) {
+        playChessSound(
+          applied.san.includes('+') || applied.san.includes('#')
+            ? 'check'
+            : applied.san.includes('x')
+              ? 'capture'
+              : 'move',
+        );
+      }
+      setFreePlay((prev) => {
+        if (prev.recordMoves) {
+          const nextFens = [...prev.fens.slice(0, prev.index + 1), applied.fen];
+          const nextSans = [...prev.sans.slice(0, prev.index), applied.san];
+          const nextUcis = [...prev.ucis.slice(0, prev.index), uci];
+          return {
+            ...prev,
+            fens: nextFens,
+            sans: nextSans,
+            ucis: nextUcis,
+            index: nextFens.length - 1,
+          };
+        }
+        return {
+          ...prev,
+          scratchStack: [
+            ...prev.scratchStack,
+            { fen: applied.fen, lastMove: { from: applied.from, to: applied.to } },
+          ],
+        };
+      });
+      return;
+    }
+
     // 0. Opening Line / Book Deviation Memory Drill
     if (isOpeningDrillMode) {
       handleOpeningDrillMove(uci);
       return;
     }
 
-    // 1. Retry Mistakes / Cross-Game Mistake Trainer Mode
+    // 1. Retry Mistakes / Cross-Game Mistake Trainer Mode (Multi-Move Redo)
     if (isDrillMode && currentDrillMove && currentDrillGameId) {
-      if (drillFeedback.status === 'solved' || drillFeedback.status === 'revealed') return;
+      if (
+        drillFeedback.status === 'solved' ||
+        drillFeedback.status === 'revealed' ||
+        drillFeedback.status === 'waiting-opponent'
+      ) {
+        return;
+      }
 
-      const applied = applyUciMove(currentDrillMove.fenBefore, uci);
+      const activeFen = drillPreviewFen || currentDrillMove.fenBefore;
+      const applied = applyUciMove(activeFen, uci);
       if (!applied) return;
 
       const bestLine = currentDrillMove.topLines[0];
       const secondLine = currentDrillMove.topLines[1];
-      const isBest = uci === currentDrillMove.bestMoveUci;
-      // Also accept a near-equal second-best move (within ~50cp of best)
-      const isGoodAlt =
-        secondLine &&
-        secondLine.pvUci[0] === uci &&
-        bestLine &&
-        Math.abs((bestLine.cp ?? 0) - (secondLine.cp ?? 0)) <= 50;
+      const expectedStep = currentDrillSequence.steps[drillStepIdx];
+      const expectedUci = expectedStep?.uci || currentDrillMove.bestMoveUci;
+      const isExpected = uci === expectedUci;
+      const isMateNow = applied.san.endsWith('#');
 
-      if (isBest || isGoodAlt) {
+      // On move 1, also accept a near-equal second-best move (within ~50cp of best)
+      const isGoodAlt =
+        drillStepIdx === 0 &&
+        !isExpected &&
+        Boolean(
+          secondLine &&
+            secondLine.pvUci[0] === uci &&
+            bestLine &&
+            Math.abs((bestLine.cp ?? 0) - (secondLine.cp ?? 0)) <= 50,
+        );
+
+      const completePuzzle = (message: string) => {
         if (profile.soundEnabled) playChessSound('success');
         const outcome = drillHadMiss || drillHint ? 'assisted-solve' : 'clean-solve';
         const key = getDrillItemId(currentDrillGameId, currentDrillMove.ply);
         setDrillPreviewFen(applied.fen);
         setDrillLastMove({ from: applied.from, to: applied.to });
+        setDrillPlayedSans((prev) => [...prev, applied.san]);
         setDrillHint(false);
         setDrillSolved((prev) => new Set(prev).add(key));
         persistDrillOutcome(currentDrillGameId, currentDrillMove.ply, outcome);
         setDrillFeedback({
           status: 'solved',
           attemptedSan: applied.san,
-          message: isBest
-            ? `${applied.san} is Stockfish's #1 move! ${currentDrillMove.commentary}`
-            : `${applied.san} is a strong alternative (Stockfish also liked ${currentDrillMove.bestMoveSan}).`,
+          message,
         });
+      };
+
+      if (isGoodAlt) {
+        completePuzzle(
+          `${applied.san} is a strong alternative (Stockfish also liked ${currentDrillMove.bestMoveSan}).`,
+        );
+        return;
+      }
+
+      if (isExpected || isMateNow) {
+        const hasMoreUserMoves =
+          !isMateNow && drillStepIdx + 2 < currentDrillSequence.steps.length;
+
+        if (hasMoreUserMoves) {
+          if (profile.soundEnabled) {
+            playChessSound(
+              applied.san.includes('+') ? 'check' : applied.san.includes('x') ? 'capture' : 'move',
+            );
+          }
+          setDrillPreviewFen(applied.fen);
+          setDrillLastMove({ from: applied.from, to: applied.to });
+          setDrillPlayedSans((prev) => [...prev, applied.san]);
+          setDrillStepIdx(drillStepIdx + 1);
+          setDrillHint(false);
+          setDrillFeedback({
+            status: 'waiting-opponent',
+            attemptedSan: applied.san,
+            message: `${applied.san} is spot on! Watch the reply and find the follow-up.`,
+          });
+        } else {
+          const multiLabel =
+            currentDrillSequence.totalUserMoves > 1
+              ? `You nailed the full ${currentDrillSequence.totalUserMoves}-move sequence! `
+              : `${applied.san} is Stockfish's #1 move! `;
+          completePuzzle(`${multiLabel}${currentDrillMove.commentary}`);
+        }
       } else {
         if (profile.soundEnabled) playChessSound('error');
         setDrillHadMiss(true);
@@ -695,9 +1138,11 @@ export function App() {
           status: 'try-again',
           attemptedSan: applied.san,
           message:
-            uci === currentDrillMove.uci
+            drillStepIdx === 0 && uci === currentDrillMove.uci
               ? `That's the move you played in the game! Look for something stronger.`
-              : `${applied.san} doesn't solve the position's main problem. Try again or use a Hint.`,
+              : drillStepIdx > 0
+                ? `${applied.san} lets the advantage slip. Find the best follow-up or use a Hint.`
+                : `${applied.san} doesn't solve the position's main problem. Try again or use a Hint.`,
         });
       }
       return;
@@ -767,6 +1212,19 @@ export function App() {
     let lastMove: { from: string; to: string } | null = null;
     let hintSquare: string | null = null;
 
+    if (isFreePlayMode) {
+      lastMove = getFreePlayLastMove(freePlay);
+      if (liveAnalysisOn && liveEval?.bestMoveUci && liveEval.bestMoveUci.length >= 4) {
+        arrows.push({
+          from: liveEval.bestMoveUci.slice(0, 2),
+          to: liveEval.bestMoveUci.slice(2, 4),
+          color: '#81b64c',
+          opacity: 0.85,
+        });
+      }
+      return { boardArrows: arrows, boardBadge: badge, boardLastMove: lastMove, boardHintSquare: hintSquare };
+    }
+
     if (isOpeningDrillMode && openingDrill) {
       if (openingDrill.lastMove) {
         lastMove = openingDrill.lastMove;
@@ -794,14 +1252,15 @@ export function App() {
         const prev = activeGame.plies[currentDrillMove.ply - 2];
         if (prev) lastMove = { from: prev.from, to: prev.to };
       }
-      if (drillHint && currentDrillMove.bestMoveUci.length >= 2) {
-        hintSquare = currentDrillMove.bestMoveUci.slice(0, 2);
+      const activeExpectedUci = currentExpectedDrillStep?.uci || currentDrillMove.bestMoveUci;
+      if (drillHint && activeExpectedUci.length >= 2) {
+        hintSquare = activeExpectedUci.slice(0, 2);
       }
       if (drillFeedback.status === 'solved' || drillFeedback.status === 'revealed') {
-        if (currentDrillMove.bestMoveUci.length >= 4) {
+        if (activeExpectedUci.length >= 4) {
           arrows.push({
-            from: currentDrillMove.bestMoveUci.slice(0, 2),
-            to: currentDrillMove.bestMoveUci.slice(2, 4),
+            from: activeExpectedUci.slice(0, 2),
+            to: activeExpectedUci.slice(2, 4),
             color: '#81b64c',
             opacity: 0.9,
           });
@@ -862,6 +1321,8 @@ export function App() {
 
     return { boardArrows: arrows, boardBadge: badge, boardLastMove: lastMove, boardHintSquare: hintSquare };
   }, [
+    isFreePlayMode,
+    freePlay,
     isOpeningDrillMode,
     openingDrill,
     openingDrillHintSquare,
@@ -869,6 +1330,7 @@ export function App() {
     isCrossGameDrill,
     currentCrossGameItem,
     currentDrillMove,
+    currentExpectedDrillStep,
     drillLastMove,
     drillHint,
     drillFeedback.status,
@@ -1049,7 +1511,8 @@ export function App() {
   const isMobileFullScorecard =
     topTab === 'analysis' && sidebarMode === 'scorecard' && Boolean(activeGame?.review);
   const isMobileWorkspace =
-    topTab === 'analysis' && sidebarMode === 'workspace' && Boolean(activeGame || isCrossGameDrill);
+    isFreePlayMode ||
+    (topTab === 'analysis' && sidebarMode === 'workspace' && Boolean(activeGame || isCrossGameDrill));
   const showDesktopCoachStrip =
     topTab === 'analysis' &&
     sidebarMode === 'workspace' &&
@@ -1058,6 +1521,10 @@ export function App() {
     !isOpeningDrillMode;
 
   const stepPrevMove = () => {
+    if (isFreePlayMode) {
+      handleFreePlayUndo();
+      return;
+    }
     if (explore) {
       if (explore.index > 0) setExplore({ ...explore, index: explore.index - 1 });
       else setExplore(null);
@@ -1067,6 +1534,12 @@ export function App() {
   };
 
   const stepNextMove = () => {
+    if (isFreePlayMode) {
+      if (freePlay.recordMoves && freePlay.index < freePlay.fens.length - 1) {
+        setFreePlay((prev) => ({ ...prev, index: prev.index + 1 }));
+      }
+      return;
+    }
     if (explore && explore.index < explore.fens.length - 1) {
       setExplore({ ...explore, index: explore.index + 1 });
     } else {
@@ -1103,13 +1576,15 @@ export function App() {
       <button
         type="button"
         onClick={() => {
-          setUploadDefaultCollection(topTab === 'study-pgns' ? 'study-pgns' : 'my-games');
-          setUploadOpen(true);
+          setTopTab('free-play');
+          setMobileSheetOpen(false);
         }}
-        className="flex flex-col items-center justify-center py-2 min-h-[54px] gap-0.5 text-[10px] font-bold text-[var(--text-muted)] active:text-[#81b64c] transition"
+        className={`flex flex-col items-center justify-center py-2 min-h-[54px] gap-0.5 text-[10px] font-bold transition ${
+          topTab === 'free-play' ? 'text-[#81b64c]' : 'text-[var(--text-muted)]'
+        }`}
       >
-        <PlusSquare size={19} />
-        <span>Upload</span>
+        <Gamepad2 size={19} />
+        <span>Free Play</span>
       </button>
 
       <button
@@ -1165,6 +1640,7 @@ export function App() {
                 {(
                   [
                     { id: 'analysis', label: 'Analysis', icon: Activity },
+                    { id: 'free-play', label: 'Free Play', icon: Gamepad2 },
                     { id: 'my-games', label: 'My Games', icon: Trophy },
                     { id: 'study-pgns', label: 'Study PGNs', icon: BookOpen },
                     { id: 'improvement', label: 'Improvement', icon: TrendingUp },
@@ -1209,16 +1685,25 @@ export function App() {
           </header>
 
           <div className="flex-1 min-h-0">
-            <ImprovementView
-              games={games}
-              drillProgress={drillProgress}
-              onJumpToGameMove={(gameId, ply) => {
-                const target = games.find((g) => g.id === gameId);
-                if (target) handleSelectGame(target, ply);
-              }}
-              onStartDailyFix={handleStartDailyFix}
-              onDrillMotif={handleDrillMotif}
-            />
+            <Suspense
+              fallback={
+                <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)] gap-2">
+                  <Loader2 size={15} className="animate-spin text-[#81b64c]" />
+                  Loading Improvement Dashboard...
+                </div>
+              }
+            >
+              <ImprovementView
+                games={games}
+                drillProgress={drillProgress}
+                onJumpToGameMove={(gameId, ply) => {
+                  const target = games.find((g) => g.id === gameId);
+                  if (target) handleSelectGame(target, ply);
+                }}
+                onStartDailyFix={handleStartDailyFix}
+                onDrillMotif={handleDrillMotif}
+              />
+            </Suspense>
           </div>
           {renderMobileBottomNav()}
         </div>
@@ -1234,13 +1719,15 @@ export function App() {
             } flex-col min-[900px]:flex-1 min-[900px]:h-full min-w-0 shrink-0 min-[900px]:min-h-0 items-center justify-between min-[900px]:justify-center px-3 pt-2 pb-2.5 sm:px-5 sm:pt-3 sm:pb-3 min-[900px]:p-3.5 gap-2 min-[900px]:gap-0 safe-top overflow-hidden`}
           >
             {/* Mobile Decluttered Top Bar (hidden on desktop >= 900px) */}
-            {(activeGame || isCrossGameDrill) && (
-              <div className="min-[900px]:hidden flex items-center justify-between gap-2 w-full max-w-[520px] shrink-0">
+            {(activeGame || isCrossGameDrill || isFreePlayMode) && (
+              <div className="min-[900px]:hidden flex items-center justify-between gap-2 w-full max-w-[520px] sm:max-w-[640px] shrink-0">
                 <button
                   type="button"
                   onClick={() => {
-                    if (isOpeningDrillMode) {
-                      stopOpeningDrill();
+                    if (isFreePlayMode) {
+                      setTopTab('analysis');
+                    } else if (isOpeningDrillMode) {
+                      handleExitOpeningDrill();
                     } else if (isCrossGameDrill) {
                       handleExitCrossGameDrill();
                     } else if (isDrillMode) {
@@ -1253,15 +1740,17 @@ export function App() {
                   }}
                   className="w-9 h-9 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:bg-[var(--bg-surface-hover)] flex items-center justify-center text-[var(--text-primary)] shadow-xs shrink-0"
                   aria-label={
-                    isOpeningDrillMode
-                      ? 'Exit opening drill'
-                      : isCrossGameDrill
-                        ? 'Back to Progress'
-                        : isDrillMode
-                          ? 'Exit retry drill'
-                          : activeGame?.review
-                            ? 'Back to Game Review summary'
-                            : 'Back to Games'
+                    isFreePlayMode
+                      ? 'Back to Analysis'
+                      : isOpeningDrillMode
+                        ? 'Exit opening drill'
+                        : isCrossGameDrill
+                          ? 'Back to Progress'
+                          : isDrillMode
+                            ? 'Exit retry drill'
+                            : activeGame?.review
+                              ? 'Back to Game Review summary'
+                              : 'Back to Games'
                   }
                 >
                   <ArrowLeft size={16} />
@@ -1269,15 +1758,17 @@ export function App() {
 
                 <div className="min-w-0 flex-1 text-center px-1">
                   <div className="text-[14px] font-semibold tracking-tight truncate text-[var(--text-primary)]">
-                    {isOpeningDrillMode && openingDrill
-                      ? openingDrill.mode === 'deviation'
-                        ? 'Practice book move'
-                        : 'Practice opening line'
-                      : isCrossGameDrill && crossGameDrill
-                        ? crossGameDrill.title
-                        : isDrillMode
-                          ? 'Retry mistakes'
-                          : currentOpeningHeader}
+                    {isFreePlayMode
+                      ? 'Free Play Board'
+                      : isOpeningDrillMode && openingDrill
+                        ? openingDrill.mode === 'deviation'
+                          ? 'Practice book move'
+                          : 'Interactive Study'
+                        : isCrossGameDrill && crossGameDrill
+                          ? crossGameDrill.title
+                          : isDrillMode
+                            ? 'Retry mistakes'
+                            : currentOpeningHeader}
                   </div>
                   <div className="text-[11px] text-[var(--text-muted)] truncate">
                     {isOpeningDrillMode && openingDrill
@@ -1495,14 +1986,34 @@ export function App() {
                             </div>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setExplore(null)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold shrink-0 cursor-pointer transition"
-                        >
-                          <RotateCcw size={13} />
-                          Back to game
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {aiCoachReady && explore.index > 0 && (
+                            <button
+                              type="button"
+                              disabled={coachChatLoading}
+                              onClick={() => {
+                                const lineStr = explore.sans.slice(0, explore.index).join(' ');
+                                setSidebarMode('workspace');
+                                setSubTab('moves');
+                                setCoachChatOpen(true);
+                                handleAskCoach(`Why not ${lineStr}?`);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#26c2a3]/18 text-[#4cd9bc] border border-[#26c2a3]/40 hover:bg-[#26c2a3]/28 text-xs font-bold cursor-pointer transition disabled:opacity-60"
+                              title="Verify this move with Stockfish and ask AI Coach why"
+                            >
+                              <MessageCircleQuestion size={13} />
+                              Ask: Why not {explore.sans[0]}?
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setExplore(null)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold shrink-0 cursor-pointer transition"
+                          >
+                            <RotateCcw size={13} />
+                            Back to game
+                          </button>
+                        </div>
                       </div>
                     ) : activeAnalyzedMove ? (
                       <>
@@ -1543,20 +2054,19 @@ export function App() {
                                   Best: {activeAnalyzedMove.bestMoveSan}
                                 </button>
                               )}
-                            {aiCoachReady && !moveAiText && (
+                            {aiCoachReady && (
                               <button
                                 type="button"
-                                onClick={handleExplainActiveMove}
-                                disabled={moveAiLoading}
-                                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#5c8bb0]/18 text-[#7fb2db] border border-[#5c8bb0]/35 text-xs font-bold hover:bg-[#5c8bb0]/28 transition cursor-pointer disabled:opacity-60"
-                                title="Explain this move with AI Coach"
+                                onClick={() => {
+                                  setSidebarMode('workspace');
+                                  setSubTab('moves');
+                                  setCoachChatOpen(true);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#26c2a3]/15 text-[#4cd9bc] border border-[#26c2a3]/35 text-xs font-bold hover:bg-[#26c2a3]/25 transition cursor-pointer"
+                                title="Explain this move or ask Coach Why"
                               >
-                                {moveAiLoading ? (
-                                  <Loader2 size={11} className="animate-spin" />
-                                ) : (
-                                  <Sparkles size={11} />
-                                )}
-                                <span>{moveAiLoading ? 'Thinking...' : 'Explain'}</span>
+                                <MessageCircleQuestion size={11} />
+                                <span>Ask Coach</span>
                               </button>
                             )}
                             {activeAnalyzedMove.isTurningPoint && (
@@ -1608,10 +2118,74 @@ export function App() {
               </div>
             </div>
 
-            {/* Mobile Editorial Coach Commentary Card (Concept B — hidden on desktop >= 900px) */}
-            {activeGame && (
-              <div className="min-[900px]:hidden w-full max-w-[520px] flex-1 min-h-[112px] max-h-[216px] rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] shadow-[var(--shadow-card)] px-4 py-3 flex flex-col justify-between overflow-y-auto">
-                {reviewing ? (
+            {/* Mobile Editorial Coach Commentary Card / Free Play Card (hidden on desktop >= 900px) */}
+            {(activeGame || isFreePlayMode) && (
+              <div className="min-[900px]:hidden w-full max-w-[520px] sm:max-w-[640px] flex-1 min-h-[112px] max-h-[216px] rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] shadow-[var(--shadow-card)] px-4 py-3 flex flex-col justify-between overflow-y-auto">
+                {isFreePlayMode ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold uppercase tracking-wide text-[#81b64c]">
+                          Free Play · {displayedFen.split(' ')[1] === 'b' ? 'Black' : 'White'} to move
+                        </div>
+                        <p className="font-editorial text-[15px] leading-snug text-[var(--text-primary)] m-0 mt-0.5 truncate">
+                          {freePlay.recordMoves
+                            ? freePlay.sans.length > 0
+                              ? `Recorded ${freePlay.sans.length} half-move${freePlay.sans.length === 1 ? '' : 's'}`
+                              : 'Recording moves — play on the board'
+                            : 'Scratchpad mode — moves not recorded'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleFreePlayToggleRecord(!freePlay.recordMoves)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border shrink-0 ${
+                          freePlay.recordMoves
+                            ? 'border-[#ca3431]/50 bg-[#ca3431]/15 text-[#ff7769]'
+                            : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {freePlay.recordMoves ? '● Rec ON' : '○ Rec OFF'}
+                      </button>
+                    </div>
+                    <div className="pt-2 mt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-1.5 flex-wrap">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleFreePlayUndo}
+                          className="px-2.5 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-semibold"
+                        >
+                          Undo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleFreePlayReset}
+                          className="px-2.5 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-semibold"
+                        >
+                          Reset
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLiveAnalysisOn((v) => !v)}
+                          className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
+                            liveAnalysisOn
+                              ? 'border-[#81b64c]/50 bg-[#81b64c]/15 text-[#81b64c]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          Engine
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setMobileSheetOpen(true)}
+                        className="px-3 py-1 rounded-full bg-[#81b64c]/20 text-[#9ad162] border border-[#81b64c]/40 text-[11px] font-bold"
+                      >
+                        {freePlay.recordMoves && freePlay.sans.length > 0 ? 'Moves & Save' : 'Options'}
+                      </button>
+                    </div>
+                  </>
+                ) : reviewing ? (
                   <div className="my-auto flex flex-col gap-2">
                     <div className="flex items-center justify-between text-xs font-semibold">
                       <span className="inline-flex items-center gap-1.5 truncate">
@@ -1690,7 +2264,7 @@ export function App() {
                       </div>
                       <button
                         type="button"
-                        onClick={stopOpeningDrill}
+                        onClick={handleExitOpeningDrill}
                         className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       >
                         {openingDrill.status === 'complete' ? 'Done' : 'Exit drill'}
@@ -1783,23 +2357,43 @@ export function App() {
                         {explore.sans.slice(0, explore.index).join(' ') || 'Tap a piece to try a different move.'}
                       </p>
                     </div>
-                    <div className="pt-2 mt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setLiveAnalysisOn((v) => !v)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
-                          liveAnalysisOn
-                            ? 'border-[#81b64c]/50 bg-[#81b64c]/15 text-[#81b64c]'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        {liveAnalyzing && <Loader2 size={11} className="animate-spin" />}
-                        <span>
-                          {liveAnalysisOn && liveEval?.lines[0]
-                            ? `Engine ${formatEvalLabel(liveEval.lines[0].cp, liveEval.lines[0].mate)}`
-                            : 'Live Engine'}
-                        </span>
-                      </button>
+                    <div className="pt-2 mt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-1.5 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {aiCoachReady && explore.index > 0 && (
+                          <button
+                            type="button"
+                            disabled={coachChatLoading}
+                            onClick={() => {
+                              const lineStr = explore.sans.slice(0, explore.index).join(' ');
+                              setSidebarMode('workspace');
+                              setSubTab('moves');
+                              setCoachChatOpen(true);
+                              setMobileSheetOpen(true);
+                              handleAskCoach(`Why not ${lineStr}?`);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#26c2a3]/18 text-[#4cd9bc] border border-[#26c2a3]/40 text-[11px] font-bold disabled:opacity-60"
+                          >
+                            <MessageCircleQuestion size={11} />
+                            <span>Why not {explore.sans[0]}?</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setLiveAnalysisOn((v) => !v)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
+                            liveAnalysisOn
+                              ? 'border-[#81b64c]/50 bg-[#81b64c]/15 text-[#81b64c]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {liveAnalyzing && <Loader2 size={11} className="animate-spin" />}
+                          <span>
+                            {liveAnalysisOn && liveEval?.lines[0]
+                              ? `Engine ${formatEvalLabel(liveEval.lines[0].cp, liveEval.lines[0].mate)}`
+                              : 'Live Engine'}
+                          </span>
+                        </button>
+                      </div>
                       <button
                         type="button"
                         onClick={() => setExplore(null)}
@@ -1848,19 +2442,19 @@ export function App() {
 
                     <div className="pt-2 mt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-1.5 flex-wrap">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        {aiCoachReady && !moveAiText && (
+                        {aiCoachReady && (
                           <button
                             type="button"
-                            onClick={handleExplainActiveMove}
-                            disabled={moveAiLoading}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#5c8bb0]/18 text-[#7fb2db] border border-[#5c8bb0]/35 text-[11px] font-bold disabled:opacity-60"
+                            onClick={() => {
+                              setSidebarMode('workspace');
+                              setSubTab('moves');
+                              setCoachChatOpen(true);
+                              setMobileSheetOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#26c2a3]/15 text-[#4cd9bc] border border-[#26c2a3]/35 text-[11px] font-bold"
                           >
-                            {moveAiLoading ? (
-                              <Loader2 size={10} className="animate-spin" />
-                            ) : (
-                              <Sparkles size={10} />
-                            )}
-                            <span>{moveAiLoading ? 'Thinking...' : 'Explain'}</span>
+                            <MessageCircleQuestion size={10} />
+                            <span>Ask Coach</span>
                           </button>
                         )}
                         {activeAnalyzedMove.bestMoveSan &&
@@ -1912,7 +2506,7 @@ export function App() {
                       </button>
                     </div>
                   </>
-                ) : activeGame.review ? (
+                ) : activeGame?.review ? (
                   <>
                     <p className="font-editorial text-[17px] leading-[1.35] text-[var(--text-primary)] m-0">
                       Game reviewed. Tap Next to step through coaching insights, or tap any piece to explore lines.
@@ -1988,12 +2582,18 @@ export function App() {
             )}
 
             {/* Mobile Clean Pill Action Row (Concept B — hidden on desktop >= 900px) */}
-            {activeGame && (
-              <div className="min-[900px]:hidden grid grid-cols-[1fr_1fr_auto_auto_1.2fr] gap-2 w-full max-w-[520px] shrink-0">
+            {(activeGame || isFreePlayMode) && (
+              <div className="min-[900px]:hidden grid grid-cols-[1fr_1fr_auto_auto_1.2fr] gap-2 w-full max-w-[520px] sm:max-w-[640px] shrink-0">
                 <button
                   type="button"
                   onClick={stepPrevMove}
-                  disabled={currentPly === 0 && !explore}
+                  disabled={
+                    isFreePlayMode
+                      ? freePlay.recordMoves
+                        ? freePlay.index <= 0
+                        : freePlay.scratchStack.length <= 1
+                      : currentPly === 0 && !explore
+                  }
                   className="h-11 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center shadow-xs transition"
                   aria-label="Previous move"
                 >
@@ -2002,7 +2602,11 @@ export function App() {
                 <button
                   type="button"
                   onClick={stepNextMove}
-                  disabled={!explore && currentPly >= activeGame.plies.length}
+                  disabled={
+                    isFreePlayMode
+                      ? !freePlay.recordMoves || freePlay.index >= freePlay.fens.length - 1
+                      : !explore && (!activeGame || currentPly >= activeGame.plies.length)
+                  }
                   className="h-11 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center shadow-xs transition"
                   aria-label="Next move"
                 >
@@ -2011,7 +2615,8 @@ export function App() {
                 <button
                   type="button"
                   onClick={toggleAutoPlay}
-                  className="w-11 h-11 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] flex items-center justify-center shadow-xs transition"
+                  disabled={isFreePlayMode}
+                  className="w-11 h-11 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] disabled:opacity-35 flex items-center justify-center shadow-xs transition"
                   aria-label={isPlaying ? 'Pause' : 'Play'}
                 >
                   {isPlaying ? <Pause size={16} /> : <Play size={16} />}
@@ -2032,7 +2637,7 @@ export function App() {
                   className="h-11 px-3 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] active:bg-[var(--bg-surface-hover)] flex items-center justify-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] shadow-xs transition"
                 >
                   <List size={15} />
-                  <span>Moves</span>
+                  <span>{isFreePlayMode ? 'Options' : 'Moves'}</span>
                 </button>
               </div>
             )}
@@ -2052,7 +2657,7 @@ export function App() {
             className={`${
               isMobileWorkspace
                 ? mobileSheetOpen
-                  ? 'fixed inset-x-0 bottom-0 z-50 h-[78dvh] rounded-t-[20px] shadow-2xl border-t border-[var(--border-strong)] flex'
+                  ? 'fixed inset-x-0 bottom-0 z-50 h-[82dvh] max-h-[82dvh] safe-bottom rounded-t-[20px] shadow-2xl border-t border-[var(--border-strong)] flex'
                   : 'hidden min-[900px]:flex'
                 : 'flex flex-1'
             } min-[900px]:static min-[900px]:inset-auto min-[900px]:z-auto min-[900px]:flex-none w-full min-[900px]:w-[420px] lg:w-[460px] xl:w-[500px] 2xl:w-[540px] shrink-0 bg-[var(--bg-sidebar)] min-[900px]:rounded-none min-[900px]:shadow-none min-[900px]:border-t-0 min-[900px]:border-l border-[var(--border-subtle)] flex-col min-h-0 min-[900px]:h-full overflow-hidden`}
@@ -2063,7 +2668,7 @@ export function App() {
                 <div className="w-10 h-1 rounded-full bg-[var(--border-strong)] mb-1.5" />
                 <div className="flex items-center justify-between w-full">
                   <span className="text-xs font-bold text-[var(--text-primary)]">
-                    Moves &amp; Analysis
+                    {isFreePlayMode ? 'Free Play · Moves & Save' : 'Moves & Analysis'}
                   </span>
                   <button
                     type="button"
@@ -2077,18 +2682,31 @@ export function App() {
               </div>
             )}
             {/* Desktop Top Icon Navigation Bar (hidden on mobile — moved to thumb-friendly bottom nav) */}
-            <nav className="hidden min-[900px]:grid grid-cols-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0">
+            <nav className="hidden min-[900px]:grid grid-cols-6 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0">
               <button
                 type="button"
                 onClick={() => setTopTab('analysis')}
-                className={`flex flex-col items-center justify-center py-3 gap-1 text-xs font-semibold transition border-b-2 cursor-pointer ${
+                className={`flex flex-col items-center justify-center py-3 gap-1 text-[11px] font-semibold transition border-b-2 cursor-pointer ${
                   topTab === 'analysis'
                     ? 'bg-[var(--bg-sidebar)] text-[var(--text-primary)] border-[#81b64c]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] border-transparent'
                 }`}
               >
-                <Activity size={18} />
+                <Activity size={17} />
                 <span>Analysis</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTopTab('free-play')}
+                className={`flex flex-col items-center justify-center py-3 gap-1 text-[11px] font-semibold transition border-b-2 cursor-pointer ${
+                  topTab === 'free-play'
+                    ? 'bg-[var(--bg-sidebar)] text-[var(--text-primary)] border-[#81b64c]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] border-transparent'
+                }`}
+              >
+                <Gamepad2 size={17} />
+                <span>Free Play</span>
               </button>
 
               <button
@@ -2099,60 +2717,84 @@ export function App() {
                   );
                   setUploadOpen(true);
                 }}
-                className="flex flex-col items-center justify-center py-3 gap-1 text-xs font-semibold text-[var(--text-muted)] hover:text-[#81b64c] transition border-b-2 border-transparent cursor-pointer"
+                className="flex flex-col items-center justify-center py-3 gap-1 text-[11px] font-semibold text-[var(--text-muted)] hover:text-[#81b64c] transition border-b-2 border-transparent cursor-pointer"
               >
-                <PlusSquare size={18} />
+                <PlusSquare size={17} />
                 <span>Upload</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setTopTab('my-games')}
-                className={`flex flex-col items-center justify-center py-3 gap-1 text-xs font-semibold transition border-b-2 cursor-pointer ${
+                className={`flex flex-col items-center justify-center py-3 gap-1 text-[11px] font-semibold transition border-b-2 cursor-pointer ${
                   topTab === 'my-games'
                     ? 'bg-[var(--bg-sidebar)] text-[var(--text-primary)] border-[#81b64c]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] border-transparent'
                 }`}
               >
-                <Trophy size={18} />
+                <Trophy size={17} />
                 <span>My Games</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setTopTab('study-pgns')}
-                className={`flex flex-col items-center justify-center py-3 gap-1 text-xs font-semibold transition border-b-2 cursor-pointer ${
+                className={`flex flex-col items-center justify-center py-3 gap-1 text-[11px] font-semibold transition border-b-2 cursor-pointer ${
                   topTab === 'study-pgns'
                     ? 'bg-[var(--bg-sidebar)] text-[var(--text-primary)] border-[#81b64c]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] border-transparent'
                 }`}
               >
-                <BookOpen size={18} />
+                <BookOpen size={17} />
                 <span>Study</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setTopTab('improvement')}
-                className="flex flex-col items-center justify-center py-3 gap-1 text-xs font-semibold text-[var(--text-muted)] hover:text-[#81b64c] transition border-b-2 border-transparent cursor-pointer"
+                className="flex flex-col items-center justify-center py-3 gap-1 text-[11px] font-semibold text-[var(--text-muted)] hover:text-[#81b64c] transition border-b-2 border-transparent cursor-pointer"
               >
-                <TrendingUp size={18} />
+                <TrendingUp size={17} />
                 <span>Progress</span>
               </button>
             </nav>
 
             {/* SIDEBAR BODY */}
-            {topTab === 'my-games' || topTab === 'study-pgns' ? (
+            {isFreePlayMode ? (
+              <FreePlayPanel
+                state={freePlay}
+                liveAnalysisOn={liveAnalysisOn}
+                liveEval={liveEval}
+                canLoadActiveGamePos={Boolean(activeGame)}
+                onToggleRecord={handleFreePlayToggleRecord}
+                onSelectIndex={(idx) =>
+                  setFreePlay((prev) => ({
+                    ...prev,
+                    index: Math.max(0, Math.min(prev.fens.length - 1, idx)),
+                  }))
+                }
+                onUndo={handleFreePlayUndo}
+                onResetBoard={handleFreePlayReset}
+                onLoadFromCurrentGame={handleFreePlayLoadFromGame}
+                onFlipBoard={() =>
+                  setBoardOrientation((o) => (o === 'white' ? 'black' : 'white'))
+                }
+                onToggleLiveAnalysis={() => setLiveAnalysisOn((v) => !v)}
+                onSaveGame={handleFreePlaySaveGame}
+              />
+            ) : topTab === 'my-games' || topTab === 'study-pgns' ? (
               <LibraryView
                 collection={topTab}
                 games={games}
                 activeGameId={activeGameId}
+                usernames={profile.usernames}
                 onSelectGame={(g) => handleSelectGame(g, 0)}
                 onDeleteGame={handleDeleteGame}
                 onOpenUpload={(col) => {
                   setUploadDefaultCollection(col);
                   setUploadOpen(true);
                 }}
+                onSyncPlatform={handleSyncPlatformGames}
               />
             ) : !activeGame ? (
               <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-3">
@@ -2175,52 +2817,63 @@ export function App() {
               </div>
             ) : sidebarMode === 'scorecard' && activeGame.review ? (
               /* EDITORIAL GAME REVIEW SUMMARY */
-              <GameScorecard
-                key={activeGame.id}
-                game={activeGame}
-                currentPly={currentPly}
-                orientation={boardOrientation}
-                boardTheme={profile.boardTheme}
-                drillCount={drillMistakes.length}
-                aiCoach={profile.aiCoach}
-                onSelectPly={(ply) => goToPly(ply)}
-                onStartReview={() => {
-                  setSidebarMode('workspace');
-                  setSubTab('moves');
-                  setMobileSheetOpen(false);
-                  if (currentPly === 0 && activeGame.plies.length > 0) {
-                    goToPly(1, true);
-                  }
-                }}
-                onRetryMistakes={() => {
-                  setCrossGameDrill(null);
-                  setSidebarMode('workspace');
-                  setSubTab('retry');
-                  setMobileSheetOpen(false);
-                  setDrillIdx(0);
-                  setDrillFeedback({ status: 'idle', message: '' });
-                  setDrillHint(false);
-                  setDrillHadMiss(false);
-                  setDrillPreviewFen(null);
-                  setDrillLastMove(null);
-                }}
-                onJumpToClassification={(side, cls) => {
-                  const targets = Array.isArray(cls) ? cls : [cls];
-                  const found = activeGame.review?.moves.find(
-                    (m) => m.color === side && targets.includes(m.classification),
-                  );
-                  if (found) {
+              <Suspense
+                fallback={
+                  <div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)] gap-2">
+                    <Loader2 size={14} className="animate-spin text-[#81b64c]" />
+                    Loading Scorecard...
+                  </div>
+                }
+              >
+                <GameScorecard
+                  key={activeGame.id}
+                  game={activeGame}
+                  currentPly={currentPly}
+                  orientation={boardOrientation}
+                  boardTheme={profile.boardTheme}
+                  drillCount={drillMistakes.length}
+                  aiCoach={profile.aiCoach}
+                  onSelectPly={(ply) => goToPly(ply)}
+                  onStartReview={() => {
                     setSidebarMode('workspace');
                     setSubTab('moves');
                     setMobileSheetOpen(false);
-                    goToPly(found.ply);
-                  }
-                }}
-                onBackToMoves={() => {
-                  setSidebarMode('workspace');
-                  setMobileSheetOpen(false);
-                }}
-              />
+                    if (currentPly === 0 && activeGame.plies.length > 0) {
+                      goToPly(1, true);
+                    }
+                  }}
+                  onRetryMistakes={() => {
+                    setCrossGameDrill(null);
+                    setSidebarMode('workspace');
+                    setSubTab('retry');
+                    setMobileSheetOpen(false);
+                    setDrillIdx(0);
+                    setDrillFeedback({ status: 'idle', message: '' });
+                    setDrillHint(false);
+                    setDrillHadMiss(false);
+                    setDrillPreviewFen(null);
+                    setDrillLastMove(null);
+                    setDrillStepIdx(0);
+                    setDrillPlayedSans([]);
+                  }}
+                  onJumpToClassification={(side, cls) => {
+                    const targets = Array.isArray(cls) ? cls : [cls];
+                    const found = activeGame.review?.moves.find(
+                      (m) => m.color === side && targets.includes(m.classification),
+                    );
+                    if (found) {
+                      setSidebarMode('workspace');
+                      setSubTab('moves');
+                      setMobileSheetOpen(false);
+                      goToPly(found.ply);
+                    }
+                  }}
+                  onBackToMoves={() => {
+                    setSidebarMode('workspace');
+                    setMobileSheetOpen(false);
+                  }}
+                />
+              </Suspense>
             ) : (
               /* SCREENSHOT 1 & 3: WORKSPACE (Moves + Commentary / Turning Points / Retry Mistakes / Openings / Info) */
               <div className="flex-1 min-h-0 flex flex-col">
@@ -2252,7 +2905,7 @@ export function App() {
                       type="button"
                       onClick={() => {
                         setSubTab(t.id);
-                        if (t.id !== 'openings') {
+                        if (t.id !== 'openings' && t.id !== 'moves') {
                           stopOpeningDrill();
                         }
                         if (t.id !== 'retry') {
@@ -2263,6 +2916,8 @@ export function App() {
                           setDrillHadMiss(false);
                           setDrillPreviewFen(null);
                           setDrillLastMove(null);
+                          setDrillStepIdx(0);
+                          setDrillPlayedSans([]);
                         }
                       }}
                       className={`flex-1 whitespace-nowrap py-2.5 min-[900px]:py-3 px-2 text-xs min-[900px]:text-sm font-bold border-b-2 transition cursor-pointer ${
@@ -2375,21 +3030,6 @@ export function App() {
 
                         {/* Clickable Best Line & Book Line preview chips */}
                         <div className="flex flex-wrap items-center gap-1.5 min-[900px]:gap-2 pt-0.5">
-                          {aiCoachReady && !moveAiText && (
-                            <button
-                              type="button"
-                              onClick={handleExplainActiveMove}
-                              disabled={moveAiLoading}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#5c8bb0]/20 text-[#7fb2db] border border-[#5c8bb0]/40 text-[10px] min-[900px]:text-xs font-bold hover:bg-[#5c8bb0]/30 transition cursor-pointer disabled:opacity-60"
-                            >
-                              {moveAiLoading ? (
-                                <Loader2 size={11} className="animate-spin" />
-                              ) : (
-                                <Sparkles size={11} />
-                              )}
-                              <span>{moveAiLoading ? 'Thinking...' : 'Explain'}</span>
-                            </button>
-                          )}
                           {activeAnalyzedMove.bestMoveSan &&
                             activeAnalyzedMove.bestMoveUci !== activeAnalyzedMove.uci && (
                               <button
@@ -2440,8 +3080,127 @@ export function App() {
                       </div>
                     )}
 
-                    {/* Opening / Starting Position Strip */}
-                    <div className="flex items-center justify-between px-3.5 min-[900px]:px-4 py-1.5 min-[900px]:py-2 text-[11px] min-[900px]:text-xs text-[var(--text-muted)] border-b border-[var(--border-subtle)] shrink-0">
+                    {/* Ask Coach Why (Works on My Games & Study PGNs; expands full-height when open) */}
+                    <div
+                      className={`px-3 min-[900px]:px-4 py-2 border-b border-[var(--border-subtle)] flex flex-col ${
+                        coachChatOpen ? 'flex-1 min-h-0' : 'shrink-0'
+                      }`}
+                    >
+                      <AskCoachChat
+                        open={coachChatOpen}
+                        onToggleOpen={() => setCoachChatOpen((prev) => !prev)}
+                        aiCoachReady={aiCoachReady}
+                        messages={coachChatMessages}
+                        loading={coachChatLoading || moveAiLoading}
+                        error={coachChatError}
+                        activeMove={activeAnalyzedMove}
+                        hasExplainedMove={Boolean(moveAiText)}
+                        onExplainMove={handleExplainActiveMove}
+                        exploreSans={
+                          explore && explore.index > 0 ? explore.sans.slice(0, explore.index) : []
+                        }
+                        onAsk={handleAskCoach}
+                        onClear={() => {
+                          setCoachChatMessages([]);
+                          setCoachChatError(null);
+                        }}
+                      />
+                    </div>
+
+                    {/* Opening / Starting Position Strip + Interactive Study PGN Banner + Move List */}
+                    {!coachChatOpen && (
+                      <>
+                        {activeGame.collection === 'study-pgns' && activeGame.plies.length > 0 && (
+                          <div className="px-3 min-[900px]:px-4 py-2 border-b border-[var(--border-subtle)] bg-[#7fb2db]/8 flex flex-col gap-1.5 shrink-0">
+                            {isOpeningDrillMode && openingDrill ? (
+                              <>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] font-bold text-[#7fb2db] truncate">
+                                    Guess the Move · {openingDrill.userMovesCompleted}/
+                                    {openingDrill.userMovesTotal} ({openingDrill.userMovesClean} clean)
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={handleExitOpeningDrill}
+                                    className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+                                  >
+                                    Exit Study
+                                  </button>
+                                </div>
+                                <div className="text-[11px] text-[var(--text-secondary)] leading-snug">
+                                  {openingDrill.message}
+                                </div>
+                                {openingDrill.coachNote && (
+                                  <div className="text-[11px] text-[#9ad162] italic leading-snug">
+                                    Note: {openingDrill.coachNote}
+                                  </div>
+                                )}
+                                {openingDrill.status !== 'complete' &&
+                                  openingDrill.status !== 'waiting-opponent' && (
+                                    <div className="flex items-center gap-1.5 pt-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={requestOpeningDrillHint}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[11px] font-semibold hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                                      >
+                                        <Lightbulb size={11} className="text-[#f0c15c]" />
+                                        Hint
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={revealOpeningDrillMove}
+                                        className="px-2.5 py-1 rounded bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                                      >
+                                        Show Move
+                                      </button>
+                                    </div>
+                                  )}
+                              </>
+                            ) : (
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#7fb2db]">
+                                  <BookOpen size={13} />
+                                  Interactive Study (Guess the Move)
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCrossGameDrill(null);
+                                      setExplore(null);
+                                      setIsPlaying(false);
+                                      setMobileSheetOpen(false);
+                                      startLineDrill('white', {
+                                        fullGame: true,
+                                        startFromPly: currentPly < activeGame.plies.length ? currentPly : 0,
+                                      });
+                                    }}
+                                    className="px-2.5 py-1 rounded bg-[#81b64c]/20 text-[#9ad162] border border-[#81b64c]/40 text-[11px] font-bold hover:bg-[#81b64c]/30 cursor-pointer"
+                                  >
+                                    Play White
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCrossGameDrill(null);
+                                      setExplore(null);
+                                      setIsPlaying(false);
+                                      setMobileSheetOpen(false);
+                                      startLineDrill('black', {
+                                        fullGame: true,
+                                        startFromPly: currentPly < activeGame.plies.length ? currentPly : 0,
+                                      });
+                                    }}
+                                    className="px-2.5 py-1 rounded bg-[var(--bg-sidebar)] text-[var(--text-primary)] border border-[var(--border-strong)] text-[11px] font-bold hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                                  >
+                                    Play Black
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between px-3.5 min-[900px]:px-4 py-1.5 min-[900px]:py-2 text-[11px] min-[900px]:text-xs text-[var(--text-muted)] border-b border-[var(--border-subtle)] shrink-0">
                       <span className="truncate font-medium">{currentOpeningHeader}</span>
                       {activeGame.review && (
                         <button
@@ -2591,6 +3350,8 @@ export function App() {
                         );
                       })}
                     </div>
+                      </>
+                    )}
                     </div>
 
                     {/* Quick Highlight Summary Strip + Big Green "Game Review" Button (Screenshot 1!) */}
@@ -2771,6 +3532,14 @@ export function App() {
                         currentIdx={drillIdx}
                         solvedKeys={drillSolved}
                         feedback={drillFeedback}
+                        stepProgress={{
+                          completedUserMoves:
+                            drillFeedback.status === 'solved'
+                              ? currentDrillSequence.totalUserMoves
+                              : Math.floor((drillStepIdx + 1) / 2),
+                          totalUserMoves: currentDrillSequence.totalUserMoves,
+                          playedSans: drillPlayedSans,
+                        }}
                         hintActive={drillHint}
                         crossGameSession={crossGameDrill}
                         drillProgress={drillProgress}
@@ -2785,6 +3554,8 @@ export function App() {
                           setDrillHadMiss(false);
                           setDrillPreviewFen(null);
                           setDrillLastMove(null);
+                          setDrillStepIdx(0);
+                          setDrillPlayedSans([]);
                           if (crossGameDrill?.items[0]) {
                             setBoardOrientation(crossGameDrill.items[0].move.color);
                           }
@@ -2794,6 +3565,7 @@ export function App() {
                           const target = games.find((g) => g.id === gameId);
                           if (target) handleSelectGame(target, ply);
                         }}
+                        onStudyMasterMotif={handleStudyMasterMotif}
                       />
                     )}
                   </div>
@@ -2834,9 +3606,10 @@ export function App() {
                         setMobileSheetOpen(false);
                         startDeviationDrill();
                       }}
-                      onStopOpeningDrill={stopOpeningDrill}
+                      onStopOpeningDrill={handleExitOpeningDrill}
                       onRequestDrillHint={requestOpeningDrillHint}
                       onRevealDrillMove={revealOpeningDrillMove}
+                      onOpenMasterGamePgn={(pgn, focusPly) => handleOpenMasterGamePgn(pgn, focusPly)}
                     />
                   </div>
                 )}
@@ -3059,6 +3832,8 @@ export function App() {
                           setDrillHadMiss(false);
                           setDrillPreviewFen(null);
                           setDrillLastMove(null);
+                          setDrillStepIdx(0);
+                          setDrillPlayedSans([]);
                         }}
                         className="hover:text-[#81b64c] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
                         title="Retry My Mistakes"
@@ -3098,22 +3873,66 @@ export function App() {
         </div>
       )}
 
-      {/* Native <dialog> Modals */}
-      <UploadPgnDialog
-        open={uploadOpen}
-        defaultCollection={uploadDefaultCollection}
-        usernames={profile.usernames}
-        onClose={() => setUploadOpen(false)}
-        onImport={handleImportGames}
-      />
+      {/* Native <dialog> Modals (lazy-loaded on demand) */}
+      <Suspense fallback={null}>
+        {uploadOpen && (
+          <UploadPgnDialog
+            open={uploadOpen}
+            defaultCollection={uploadDefaultCollection}
+            usernames={profile.usernames}
+            onClose={() => setUploadOpen(false)}
+            onImport={handleImportGames}
+          />
+        )}
 
-      <SettingsDialog
-        open={settingsOpen}
-        profile={profile}
-        onClose={() => setSettingsOpen(false)}
-        onSaveProfile={handleSaveProfile}
-        onBackupImported={reloadFromDb}
-      />
+        {settingsOpen && (
+          <SettingsDialog
+            open={settingsOpen}
+            profile={profile}
+            onClose={() => setSettingsOpen(false)}
+            onSaveProfile={handleSaveProfile}
+            onBackupImported={reloadFromDb}
+          />
+        )}
+
+        {startupGreetingOpen && (
+          <StartupBlunderDialog
+            open={startupGreetingOpen}
+            brief={startupBrief}
+            boardTheme={profile.boardTheme}
+            showOnStartup={profile.showStartupGreeting !== false}
+            onStartWarmup={() => {
+              setStartupGreetingOpen(false);
+              if (!startupBrief || startupBrief.topItems.length === 0) return;
+              launchCrossGameSession(
+                {
+                  title: 'Startup Blunder Warmup',
+                  subtitle: `${startupBrief.topItems.length} highest-impact due mistake${startupBrief.topItems.length === 1 ? '' : 's'} from My Games`,
+                  items: startupBrief.topItems,
+                },
+                'analysis',
+              );
+            }}
+            onStartSingle={() => {
+              setStartupGreetingOpen(false);
+              if (!startupBrief || startupBrief.topItems.length === 0) return;
+              const top = startupBrief.topItems[0];
+              launchCrossGameSession(
+                {
+                  title: 'Startup Blunder Fix',
+                  subtitle: `${top.gameTitle} · ${top.opening}`,
+                  items: [top],
+                },
+                'analysis',
+              );
+            }}
+            onDismiss={() => setStartupGreetingOpen(false)}
+            onToggleShowOnStartup={(enabled) => {
+              handleSaveProfile({ ...profile, showStartupGreeting: enabled });
+            }}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }
